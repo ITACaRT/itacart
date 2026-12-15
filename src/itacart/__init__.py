@@ -25,7 +25,7 @@ aligned with :func:`itacart.index.decompose` order.
 
 from __future__ import annotations
 
-__version__ = "1.2.1"
+__version__ = "1.2.2"
 __paper_doi__ = "10.14393/rbcv77n0a-79281"
 
 # -- Constants --------------------------------------------------------------
@@ -106,6 +106,8 @@ from .geodesy import (
 from .geometry import (
     canonicalize_rings,
     cells_to_geometry,
+    count_cells_in_blob,
+    count_cells_in_rings,
     count_internal_cells,
     densify_orthodromic,
     densify_segment,
@@ -444,6 +446,8 @@ __all__ = [
     # geometry
     "polyfill",
     "count_internal_cells",
+    "count_cells_in_rings",
+    "count_cells_in_blob",
     "vertex_to_cell",
     "cells_to_geometry",
     "densify_orthodromic",

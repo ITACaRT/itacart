@@ -210,7 +210,7 @@ def test_the_census_reaches_the_whole_surface() -> None:
     for name in itacart.__all__:
         for tag in _classify(name):
             tally[tag] = tally.get(tag, 0) + 1
-    assert len(itacart.__all__) == 171, "surface changed; update the counts below"
+    assert len(itacart.__all__) == 173, "surface changed; update the counts below"
     assert "stub" not in tally
     assert tally["type"] == 20
     assert tally["no-arguments"] == 4

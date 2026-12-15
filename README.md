@@ -76,17 +76,36 @@ children = list(itacart.get_children(parent, flatten=True))   # 25 at odd resolu
 # Topology
 neighbours = itacart.grid_disk(cell, k_distance=1)
 
-# Vector features
+# Vector features: a parcel of about 5 by 5.5 metres
 from shapely.geometry import Polygon
-parcel = Polygon([...])
+parcel = Polygon([(-46.63300, -23.55100), (-46.63295, -23.55100),
+                  (-46.63295, -23.55095), (-46.63300, -23.55095)])
 index = itacart.polyfill(parcel, resolution=13, compact=True)
 area_m2 = itacart.count_internal_cells(parcel, 13) * itacart.nominal_cell_area(13)
+
+# A polygon drawn through cells, counted exactly in integers
+corners = [itacart.geo_to_cell(x, y, 13) for x, y in parcel.exterior.coords[:-1]]
+tokens = itacart.count_cells_in_rings([corners], 13)
+same = itacart.count_cells_in_blob(itacart.encode_geometry([corners]), 13)
 ```
 
 The [Quick Start](https://itacart.github.io/itacart/getting_started/quick_start.html) walks
 through the same calls with their output, executed when the documentation is
 built, and the [Example Notebooks](https://itacart.github.io/itacart/getting_started/examples/index.html)
 work through each of them at length.
+
+## Counting a polygon of cells
+
+A polygon whose vertices are cells -- the rings of a GeometryBlob, or any
+rings of cell indices or of their integers -- is counted by
+`count_cells_in_rings` and `count_cells_in_blob`. Every edge runs straight
+between its two cells on the sinusoidal plane, a centre on the outline is
+moved infinitesimally east and then north, and every decision is integer
+arithmetic: the count is exact and the same on every machine.
+`count_internal_cells` and `polyfill` read a polygon in degrees whose every
+vertex lies on the lattice the same way. What the count does not measure is
+the area under a curve: the edges are straight between cells, and a polygon
+follows a geodesic as closely as the cells written along it do.
 
 ## Compositional indices
 

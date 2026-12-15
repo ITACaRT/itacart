@@ -2,21 +2,30 @@
 
 Under ``center`` a cell is kept when its centre lies inside the geometry,
 and ``contains`` is false on the outline, so a centre exactly on it used to
-be kept by no region at all. The centre is now moved one micrometre east
-and ten nanometres north on the parallels plane before it is asked about.
-A centre on an edge then falls on one side of it: of two regions sharing
-the edge exactly one keeps it, west and south edges keeping the centres on
-them and east and north edges dropping them.
+be kept by no region at all. A centre on the outline now falls on one side
+of it: of two regions sharing an edge exactly one keeps it, west and south
+edges keeping the centres on them and east and north edges dropping them.
+
+Two readings give it that side. A polygon whose every vertex lies on the
+lattice -- at the centre of a cell, or at the centroid of a prime-meridian
+triangle -- is counted exactly, in integers: a centre on the outline is
+moved an infinitesimal distance east and, on an edge running east-west,
+north. Every other polygon is read through the shift: its centres are
+moved one micrometre east and ten nanometres north on the parallels plane
+before they are asked about.
 
 Most polygons here are drawn through cell centroids at resolution 13, where
 the outline runs through the lattice of centres and every vertex is such a
 tie. They are written in lattice steps -- ``(i, j)`` counts steps to the
 east and to the north neighbour of an origin cell -- and the count is held
 to an exact integer reference on the same steps: the lattice points a
-polygon keeps when each is moved an infinitesimal distance in the direction
-of the shift. On the lattice that direction is 101 steps east to one north
-in the north-eastern and south-western quadrants and 99 to one in the other
-two, which the first test reads off the grid rather than assuming.
+polygon keeps when each is moved an infinitesimal distance east, then
+north. Where a test is about the shift itself, it sends such a polygon
+through the shift, the reading every polygon off the lattice still gets,
+and holds it to the reference in the shift's direction instead. On the
+lattice that direction is 101 steps east to one north in the north-eastern
+and south-western quadrants and 99 to one in the other two, which the
+first test reads off the grid rather than assuming.
 
 The vertices of such a polygon reach the plane through the projection,
 whose last bits differ between C libraries, so before anything is tested
@@ -26,9 +35,10 @@ corner and centre of an ordinary cell, or onto a prime-meridian
 centroid. The tests that simulate another machine's bits check that the
 move erases them, and one turns it off to show what it settles.
 
-What the rule does not settle is pinned at the end, in two parts: what it
-decides other than the exact count but alike on every machine, by number,
-and what is still left to the machine's bits, by existence.
+What the shift does not settle is pinned at the end, in two parts: what it
+decides other than the exact count, which a polygon on the lattice no
+longer meets, and what is still left to the machine's bits off the
+lattice, by existence.
 """
 
 from __future__ import annotations
@@ -129,6 +139,17 @@ def _lattice(lon: float, lat: float) -> _Lattice:
 
 def _count(lattice: _Lattice, ring: Ring) -> int:
     return itacart.count_internal_cells(lattice.polygon(ring), RES)
+
+
+def _through_the_shift(patch: pytest.MonkeyPatch) -> None:
+    """Count a polygon on the lattice as one off it: through the shift.
+
+    The exact count is taken when every vertex lies on the lattice. With
+    that test answering no, the polygon is read as every other polygon is,
+    its vertices moved onto the lattice and its centres shifted, which is
+    the reading the tests of the shift itself are about.
+    """
+    patch.setattr(G, "_on_lattice", lambda geometry: None)
 
 
 def _moved_by_one_ulp(
@@ -435,26 +456,28 @@ def test_the_count_is_the_integer_reference(quadrant: str, shape: str) -> None:
     """Drawn through cell centroids, the count is the exact lattice count.
 
     Every vertex and every lattice point along an edge is a centre on the
-    outline, and each is decided by the direction of the shift rather than
-    by the last bits of the projection. Before the shift every one of them
-    was dropped: the square counted its interior, 998 001.
+    outline, and each is decided by the exact rule, east then north, in
+    integers, rather than by the last bits of the projection. Before the
+    shift every one of them was dropped: the square counted its interior,
+    998 001.
     """
     lattice = _lattice(*ORIGINS[quadrant])
     ring = SHAPES[shape]
-    assert _count(lattice, ring) == _reference(ring, STEP_DIRECTION[quadrant])
+    assert _count(lattice, ring) == _east_then_north(ring)
 
 
 @pytest.mark.parametrize("quadrant", QUADRANTS)
 def test_the_count_is_the_integer_reference_near_the_poles(quadrant: str) -> None:
-    """The north part of the shift still decides, where it is five ulps.
+    """East-west edges are decided exactly near the poles as well.
 
-    East-west edges are decided by the north part alone, ten nanometres,
-    and near the pole that is five units in the last place of the
-    ordinate. These squares sit at 85 and 88 degrees.
+    The shift decided them by its north part alone, ten nanometres, which
+    near the pole is five units in the last place of the ordinate. The
+    exact rule decides them in integers at any latitude. These squares sit
+    at 85 and 88 degrees.
     """
     lattice = _lattice(*NEAR_THE_POLES[quadrant])
     for ring in (SQUARE, HEXAGON):
-        assert _count(lattice, ring) == _reference(ring, STEP_DIRECTION[quadrant])
+        assert _count(lattice, ring) == _east_then_north(ring)
 
 
 CASES_UNDER_THE_ULP = [
@@ -557,8 +580,8 @@ def test_the_count_lies_between_the_interior_and_the_closed_count() -> None:
     """No more than the closed polygon holds, and no less than its interior.
 
     Both bounds come from Pick's theorem, in integers. The two polygons the
-    rule does not settle are included: whatever they are off by, they stay
-    inside the bounds.
+    shift does not settle are included: on the lattice they are counted
+    exactly, and the exact count stays inside the bounds as any count must.
     """
     lattice = _lattice(*ORIGINS["SW"])
     for ring in (*SHAPES.values(), ALONG_THE_SHIFT, NEAR_THE_EDGE):
@@ -576,7 +599,7 @@ def test_polyfill_keeps_what_the_count_counts_where_every_vertex_is_a_tie(
         polygon = lattice.polygon(ring)
         counted = itacart.count_internal_cells(polygon, RES)
         assert itacart.count_cells(itacart.polyfill(polygon, RES)) == counted
-        assert counted == _reference(ring, STEP_DIRECTION[quadrant])
+        assert counted == _east_then_north(ring)
 
 
 # --------------------------------------------------------------------------
@@ -762,13 +785,27 @@ def test_an_absorbing_cell_goes_to_the_north_side() -> None:
 
 @pytest.mark.parametrize("quadrant", ("SW", "NW"))
 def test_the_batched_and_the_recursive_count_agree_on_ties(quadrant: str) -> None:
-    """The two descents shift the same centre the same way, to the last bit."""
+    """The two descents decide the same centre the same way, to the last bit.
+
+    On the lattice both give the exact count. Through the shift, which every
+    polygon off the lattice still takes, both shift each centre alike, and a
+    polygon drawn on the lattice is the hardest case of that: every vertex
+    and every centre along an edge is a tie.
+    """
     lattice = _lattice(*ORIGINS[quadrant])
-    for ring in (_circle(3_000, 60), SQUARE, HEXAGON):
+    rings = (_circle(3_000, 60), SQUARE, HEXAGON)
+    for ring in rings:
         polygon = lattice.polygon(ring)
         batched = itacart.count_internal_cells(polygon, RES)
         assert batched == G._count_internal_cells_recursive(polygon, RES)
-        assert batched == _reference(ring, STEP_DIRECTION[quadrant])
+        assert batched == _east_then_north(ring)
+    with pytest.MonkeyPatch.context() as patch:
+        _through_the_shift(patch)
+        for ring in rings:
+            polygon = lattice.polygon(ring)
+            batched = itacart.count_internal_cells(polygon, RES)
+            assert batched == G._count_internal_cells_recursive(polygon, RES)
+            assert batched == _reference(ring, STEP_DIRECTION[quadrant])
 
 
 def test_the_workers_count_ties_as_this_process_does(
@@ -776,15 +813,23 @@ def test_the_workers_count_ties_as_this_process_does(
 ) -> None:
     """Two worker processes give the serial count, and take the shift with them.
 
-    A worker is started by ``spawn`` and imports the package afresh, so it
-    sees nothing this process changed after its own import. The shift
-    travels with the work instead: with the rule it replaced set here, the
-    workers follow it, and the pool still matches the serial count.
+    A polygon on the lattice is counted exactly before any worker would
+    start, so the pool gives the exact count. Sent through the shift, the
+    same polygon is counted by the workers. A worker is started by
+    ``spawn`` and imports the package afresh, so it sees nothing this
+    process changed after its own import. The shift travels with the work
+    instead: with the rule it replaced set here, the workers follow it, and
+    the pool still matches the serial count.
     """
     monkeypatch.setattr(G, "_PARALLEL_MIN_NODES", 0)
     monkeypatch.setattr(G, "_FRONTIER_PER_JOB", 4)
     ring = _circle(3_000, 60)
     polygon = _lattice(*ORIGINS["SW"]).polygon(ring)
+    exact = itacart.count_internal_cells(polygon, RES)
+    assert exact == _east_then_north(ring)
+    assert itacart.count_internal_cells(polygon, RES, n_jobs=2) == exact
+
+    _through_the_shift(monkeypatch)
     serial = itacart.count_internal_cells(polygon, RES)
     assert serial == _reference(ring, STEP_DIRECTION["SW"])
     assert itacart.count_internal_cells(polygon, RES, n_jobs=2) == serial
@@ -1008,8 +1053,9 @@ def test_vertices_on_the_lattice_decide_alike_on_every_machine() -> None:
     coordinates moved by up to ``FAR_BITS`` units in the last place --
     another machine, simulated -- move the count by up to four either way.
     Moved onto the lattice first, the vertices are the same numbers on
-    every machine, and so is the count. It is not the exact count, which
-    no finite shift gives here, but it is one count, within four of it.
+    every machine, and the count is the exact count, which no finite shift
+    gives here: every vertex on the lattice, the polygon is counted in
+    integers and the shift is not taken.
     """
     lattice = _lattice(*ORIGINS["SW"])
     points = lattice.vertices(ONE_SHIFT_FROM_THE_EDGE)
@@ -1024,8 +1070,7 @@ def test_vertices_on_the_lattice_decide_alike_on_every_machine() -> None:
         ]
 
     moved = counts()
-    assert len(set(moved)) == 1
-    assert abs(moved[0] - reference) <= 4
+    assert set(moved) == {_east_then_north(ONE_SHIFT_FROM_THE_EDGE)}
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(G, "_SNAP_TOLERANCE", 0.0)
         as_projected = counts()
@@ -1034,57 +1079,69 @@ def test_vertices_on_the_lattice_decide_alike_on_every_machine() -> None:
 
 
 # --------------------------------------------------------------------------
-# What the rule decides otherwise than the exact count, alike everywhere
+# Where the shift departs from the exact count, which the lattice no longer meets
 # --------------------------------------------------------------------------
 
 
-def test_an_edge_along_the_shift_is_left_to_the_arithmetic_on_its_points() -> None:
-    """The shift cannot take a centre off an edge that runs its own way.
+def test_an_edge_along_the_shift_is_counted_exactly() -> None:
+    """An edge running the shift's own way is counted exactly on the lattice.
 
     The edge from ``(0, 0)`` to ``(1010, 10)`` runs 1:101, the shift's
     direction on this quadrant's lattice, and carries eleven lattice points
     counting its ends. The shift slides them along the edge rather than off
-    it, so their side is settled by the rounding of each shifted point and
-    not by the rule. With the vertices moved onto the lattice that rounding
-    is the same on every machine, and vertices up to ``FAR_BITS`` units in
-    the last place away give one count. No other point is near enough to
-    any edge to move, so it stays within eleven of the exact count.
+    it, so through the shift their side is settled by the rounding of each
+    shifted point and not by the rule: alike on every machine once the
+    vertices are moved onto the lattice, and within eleven of the exact
+    count, since no other point is near enough to any edge to move. The
+    exact rule settles each of them: vertices up to ``FAR_BITS`` units in
+    the last place away give one count, and it is the exact count.
     """
     lattice = _lattice(*ORIGINS["SW"])
-    reference = _reference(ALONG_THE_SHIFT, STEP_DIRECTION["SW"])
-    on_the_edge = math.gcd(1_010, 10) + 1
     points = lattice.vertices(ALONG_THE_SHIFT)
-    counted = {
-        itacart.count_internal_cells(
-            Polygon(_moved_by_ulps(points, seed, FAR_BITS)), RES
-        )
-        for seed in range(8)
-    }
-    assert len(counted) == 1
-    assert abs(counted.pop() - reference) <= on_the_edge
+
+    def counted() -> set[int]:
+        return {
+            itacart.count_internal_cells(
+                Polygon(_moved_by_ulps(points, seed, FAR_BITS)), RES
+            )
+            for seed in range(8)
+        }
+
+    assert counted() == {_east_then_north(ALONG_THE_SHIFT)}
+    with pytest.MonkeyPatch.context() as patch:
+        _through_the_shift(patch)
+        shifted = counted()
+    reference = _reference(ALONG_THE_SHIFT, STEP_DIRECTION["SW"])
+    assert len(shifted) == 1
+    assert abs(shifted.pop() - reference) <= math.gcd(1_010, 10) + 1
 
 
-def test_a_lattice_point_nearer_than_the_shift_changes_side() -> None:
-    """The shift departs from the exact count by one here, on every platform.
+def test_a_lattice_point_nearer_than_the_shift_keeps_its_side() -> None:
+    """A point 0.35 micrometres inside an edge is counted, on every platform.
 
     The long edge of this triangle is 283 m on the plane and primitive on
     the lattice, and its nearest lattice point lies 0.35 micrometres from
     it, inside the triangle. The shift's component across the edge is 0.70
-    micrometres and points out of it, so that point is moved out: the
-    count is one less than the lattice count. Nothing here is a tie, and
-    vertices a unit in the last place away do not change it.
+    micrometres and points out of it, so through the shift that point is
+    moved out and the count is one less than the lattice count. The exact
+    rule moves no point a finite distance, and the count is the lattice
+    count. Nothing here is a tie, and vertices a unit in the last place
+    away change neither.
     """
     lattice = _lattice(*ORIGINS["SW"])
     points = lattice.vertices(NEAR_THE_EDGE)
-    counted = itacart.count_internal_cells(Polygon(points), RES)
-    assert counted - _reference(NEAR_THE_EDGE, STEP_DIRECTION["SW"]) == -1
-    for seed in range(4):
-        moved = Polygon(_moved_by_one_ulp(points, seed))
-        assert itacart.count_internal_cells(moved, RES) == counted, seed
+    reference = _east_then_north(NEAR_THE_EDGE)
+    assert reference == _reference(NEAR_THE_EDGE, STEP_DIRECTION["SW"])
+    for seed in range(-1, 4):
+        moved = Polygon(points if seed < 0 else _moved_by_one_ulp(points, seed))
+        assert itacart.count_internal_cells(moved, RES) == reference, seed
+        with pytest.MonkeyPatch.context() as patch:
+            _through_the_shift(patch)
+            assert itacart.count_internal_cells(moved, RES) == reference - 1, seed
 
 
 # --------------------------------------------------------------------------
-# What is still left to the machine
+# What is still left to the machine, off the lattice
 # --------------------------------------------------------------------------
 
 
@@ -1094,17 +1151,19 @@ def test_the_densification_threshold_is_the_one_the_documentation_states() -> No
     assert all(G._auto_segment(resolution) == 1000.0 for resolution in range(1, 13))
 
 
-def test_an_edge_the_count_densifies_leaves_the_lattice() -> None:
+def test_a_long_lattice_edge_is_read_straight() -> None:
     """A square of 2 km, with its vertices every 400 m and with its corners only.
 
-    The count reads a long edge as a geodesic and densifies it with points
-    that are not on the lattice, so the same square on the lattice is two
-    different figures to it. With a vertex every 400 m no edge reaches the
-    threshold and the count is the lattice count. With the corners only it
-    is not: it counts the figure bounded by geodesics, and near the points
-    it inserted, which are not moved onto anything, its decisions are the
-    platform's again. The difference is a property of the reading, so only
-    its existence is asserted.
+    On the lattice an edge is read straight on the plane, whatever its
+    length, so the square is one figure drawn either way, and both give
+    the lattice count. Through the shift, the reading every polygon off the
+    lattice still gets, a long edge is a geodesic, densified with points
+    that are not on the lattice: with a vertex every 400 m no edge reaches
+    the threshold and the count is still the lattice count, and with the
+    corners only it is not. That reading counts the figure bounded by
+    geodesics, and near the points it inserted, which are not moved onto
+    anything, its decisions are the platform's again. The difference is a
+    property of that reading, so only its existence is asserted.
     """
     lattice = _lattice(*ORIGINS["SW"])
     side, step = 200_000, 40_000
@@ -1115,10 +1174,13 @@ def test_an_edge_the_count_densifies_leaves_the_lattice() -> None:
         + [(i, side) for i in range(side, 0, -step)]
         + [(0, j) for j in range(side, 0, -step)]
     )
-    reference = _reference(corners, STEP_DIRECTION["SW"])
-    assert _reference(dense, STEP_DIRECTION["SW"]) == reference == side * side
-    assert _count(lattice, dense) == reference
-    assert _count(lattice, corners) != reference
+    reference = _east_then_north(corners)
+    assert _east_then_north(dense) == reference == side * side
+    assert _count(lattice, dense) == _count(lattice, corners) == reference
+    with pytest.MonkeyPatch.context() as patch:
+        _through_the_shift(patch)
+        assert _count(lattice, dense) == reference
+        assert _count(lattice, corners) != reference
 
 
 def test_a_vertex_off_the_lattice_is_still_left_to_the_bits() -> None:

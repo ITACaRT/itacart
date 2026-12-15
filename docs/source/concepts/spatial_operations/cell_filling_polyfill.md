@@ -72,6 +72,12 @@ len(parcel.exterior.coords), len(dense.exterior.coords), len(twice.exterior.coor
 Five positions become twenty-one at a five-metre threshold, and densifying the
 result again changes nothing.
 
+A polygon whose every vertex lies on the lattice is the exception, and the
+subject of *A centre on the outline* below: its edges are read straight between
+its cells, as drawn, whatever their length. Whoever wrote its vertices placed
+them along whatever curve was meant, so the cells already carry the
+densification.
+
 ```{figure} ../../../_static/f7/f7_06_densification_idempotence.png
 :alt: Densifying an already densified geometry
 :width: 100%
@@ -98,17 +104,19 @@ Under `center` a cell is kept when its centre lies inside the geometry, and a
 centre lying exactly on the outline is not inside. That is the common case for
 a polygon drawn through cell centroids: every vertex is a centre, and so is
 every lattice point along an edge. Such a centre used to be kept by no region
-at all — not by the polygon, and not by its neighbour across the edge — and
-whether a centre landed exactly on the line, or a unit in the last place to
-either side, was decided by the C library that computed the projection.
+at all — not by the polygon, and not by its neighbour across the edge.
 
-So the point tested is the centre moved **one micrometre east and ten
-nanometres north** on the sinusoidal plane. A centre on an edge then lies on
-one side of it, and of two regions sharing the edge exactly **one** keeps the
-cell: **west and south edges keep** the centres on them, **east and north
-edges do not**. A square of 100 by 100 resolution-13 cells, drawn through the
-centroids of its corner cells, holds 10 000 of them, and its two halves add up
-to it:
+A polygon whose every vertex lies on the lattice — at the centre or a corner of
+a cell, or at the centroid of a prime-meridian triangle — is counted
+**exactly**. Its vertices are read in whole sixths of a centimetre, its edges
+run **straight on the plane** between them, whatever their length, and a centre
+on the outline is moved an **infinitesimal** distance east and, on an edge
+running exactly east-west, north. Every decision is integer arithmetic, so the
+count is the same on every machine. Of two regions sharing an edge exactly
+**one** keeps a centre on it: **west and south edges keep** the centres on
+them, **east and north edges do not**. A square of 100 by 100 resolution-13
+cells, drawn through the centroids of its corner cells, holds 10 000 of them,
+and its two halves add up to it:
 
 ```{code-cell} python
 def walk(cell, direction, steps):
@@ -130,8 +138,14 @@ north = geometry.count_internal_cells(through(west, east, ne, nw), 13)
 whole, south, north
 ```
 
-The centres on the shared row went to the northern half. A centre farther from
-the outline than the shift, about a micrometre, never changes side.
+The centres on the shared row went to the northern half. `polyfill` names
+exactly the cells the count counts, deciding each the same way.
+
+Any other polygon — one with a single vertex off the lattice — is read as
+release 1.2.1 read every polygon: the centre is tested **one micrometre east
+and ten nanometres north** of where it lies, on the sinusoidal plane. That
+settles a centre exactly on the outline the same way, and a centre nearer the
+outline than the shift, about a micrometre, as the shift's direction decides.
 
 ### The vertices drawn on the lattice
 
@@ -167,46 +181,41 @@ Not moved:
 A polygon the move makes invalid — two vertices a micrometre apart about one
 grid point become one — is refused, as any invalid polygon is, and not repaired.
 
-### What the rule decides otherwise than the exact count
+A polygon all of whose vertices the move reaches, and which stays clear of the
+cells that absorb the domain border and of the polar row, is the polygon on the
+lattice counted exactly above, and none of its edges is densified.
 
-The exact count is that of the lattice points a polygon keeps when each is moved
-an infinitesimal distance in the shift's direction. With the vertices on the
-lattice and no edge densified, the count departs from it in two cases only, and
-**in both it is the same on every machine**. Measured on one Linux machine:
+### What changed for a polygon on the lattice
 
-- **An edge along the shift.** The shift points 1:100 north of east, and a
-  centre on an edge running that way stays on it after the shift; its side is
-  settled by the rounding of the shifted point, not by the rule. At 22 degrees
-  of latitude, in three quadrants, on edges carrying nine lattice points between
-  their ends, the count departed from the exact one by up to **ten cells** for
-  edges **within 0.053 degrees** of that direction, and by none from 0.06
-  degrees on.
-- **A lattice point nearer an edge than the shift.** A centre that is not on
-  the outline but nearer to it than the shift's component across the edge — at
-  most a micrometre — changes side; one exactly that far lands on the edge, a
-  near tie the arithmetic decides. On a polygon drawn through cell centroids
-  that takes an edge whose direction on the lattice has no short step: edges of
-  130 to 500 m with no common factor in their steps moved the count by up to
-  **four cells** each, and edges up to 80 m by none. On a polygon whose
-  vertices are not cell centres, this is all the shift changes: against the
-  rule without it, the count of one of 160 random polygons at resolutions 6 to
-  10 moved by one cell, and of 34 of 39 at resolution 13, where a cell is a
-  centimetre wide, by **at most six cells** in counts of up to two billion.
+Release 1.2.1 read a polygon on the lattice through the shift as well, and its
+count departed from the exact one in three cases, measured on one Linux
+machine. A polygon on the lattice meets none of them now:
+
+- **An edge between east and 1:100 north of it.** Every centre on such an edge
+  went to the other side of it, and one on an edge within about 0.05 degrees of
+  the shift's own direction went where the rounding of the shifted point sent
+  it. On south and north edges carrying nine lattice points between their
+  ends, near (−47, −22) and near (10, 45), the count departed by **3 to 10
+  cells**.
+- **A centre nearer an edge than the shift**, at most a micrometre, changed
+  side: edges of 130 to 500 m with no common factor in their lattice steps
+  moved the count by up to **four cells** each, and edges up to 80 m by none.
+- **An edge at least as long as the densification threshold** — 505.1 m at
+  resolution 13, one kilometre at the others, measured **on the ellipsoid** —
+  was read as a geodesic. An edge of 499.99 m on the plane, 523 m on the
+  ellipsoid near (−47, −22), moved a count of twenty million cells by
+  **8 730**; the outline of a resolution-3 cell, a kilometre a side, held 39
+  cells more than its ten billion descendants there, and 26 more near (10, 45).
+  It now holds its descendants exactly, at every resolution.
 
 ### What still depends on the machine
 
-Both are points the move does not reach:
+Only off the lattice, and only at points the move does not reach:
 
-- **An edge the fill or the count densifies.** A polygon arrives in longitude
-  and latitude, and an edge at least as long as the densification threshold —
-  **505.1 m at resolution 13, one kilometre at the others** — is read as a
-  geodesic and gains points that are not on the lattice. Near them the decision
-  is the platform's again. A polygon whose edges are straight on the plane is
-  counted as drawn only while every edge stays below the threshold, and with a
-  margin, because the length is computed with the C library too. On a square of
-  20 km at resolution 13, with the C library's results moved by a unit in the
-  last place to stand for four other platforms, a vertex every 400 m kept the
-  count exact on all four; the corners alone let it move by one cell on three.
+- **An edge the fill or the count densifies.** A polygon off the lattice
+  arrives in longitude and latitude, and an edge at least as long as the
+  threshold is read as a geodesic and gains points that are not on the
+  lattice. Near them the decision is the platform's again.
 - **A vertex not on the lattice.** A vertex the move does not reach is where the
   projection puts it, give or take the last bits, and a centre that lands within
   a few nanometres of an edge through it is decided by them. Nothing makes that
@@ -217,6 +226,52 @@ Both are points the move does not reach:
   other platforms, **two moved by one cell**, on one or two of the six. The
   centroids of the border-absorbing cells and of the polar caps are vertices of
   this kind.
+
+## Counting a polygon of cells
+
+When the polygon is already made of cells — the rings of a GeometryBlob, or
+rings of indices or of their integers — it is counted without passing through
+degrees at all:
+
+```{code-cell} python
+ring = [sw, se, ne, nw]
+blob = itacart.encode_geometry([ring])
+(itacart.count_cells_in_rings([ring], 13),
+ itacart.count_cells_in_rings([[itacart.cell_to_int(c) for c in ring]], 13),
+ itacart.count_cells_in_blob(blob, 13),
+ itacart.count_cells_in_rings([ring], 11))
+```
+
+The same 10 000, from strings, from integers and from the bytes, and the 100
+resolution-11 cells of the same square: the vertices may be cells of any
+resolution, and the cells counted of another. The blob's header says how its
+producer meant the edges; the count reads every edge straight between its two
+cells regardless, because the densification a producer declares is in the cells
+it wrote. No float, trigonometric function or geometry engine takes part in a
+decision, so whoever holds the bytes reaches the same number on any machine.
+
+Rings that cross or touch are counted by their **structure**: for each polygon,
+the cells its exterior winds around and none of its holes does; then every cell
+some polygon holds. A ring's direction does not matter. A bowtie through the
+same four cells holds its two triangles, where `count_internal_cells` refuses
+the same polygon in degrees as invalid, as it always has:
+
+```{code-cell} python
+itacart.count_cells_in_rings([[sw, ne, se, nw]], 13)
+```
+
+That is the area `shapely.make_valid(method="structure")` builds from the same
+rings.
+
+The count covers the ordinary grid. A cell of the last lattice column of a row,
+which absorbs the strip out to the domain border, and a cell of the polar row
+have no centre on the lattice, so a polygon whose box reaches one — up to a
+resolution-1 cell, about ten kilometres, short of them — is refused with a
+`DomainError`, and `count_internal_cells` counts it from its outline in degrees.
+
+What the count does not give is the **area under a curve**. The edges are
+straight between cells: a polygon follows a geodesic as closely as the cells
+written along it do, and its count is that polygon's.
 
 ## The prime-meridian column
 

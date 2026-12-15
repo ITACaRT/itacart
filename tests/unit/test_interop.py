@@ -1228,7 +1228,11 @@ def test_the_geographic_round_trip_loses_the_row_below_the_pole() -> None:
     path meant for a caller's polygon, where every edge is rebuilt as a
     geodesic on the ellipsoid before the projection. An ITACaRT cell's
     edge is a straight line in the plane, so the figure that returns is
-    not the figure that left.
+    not the figure that left. A cell whose corners lie on the lattice is
+    the exception: its corners are moved onto the lattice and its edges
+    read straight, so it comes back by construction. The cells this test
+    is about are the others -- the border cells, the caps and row 999 --
+    whose rings no formula describes.
 
     A failure here is therefore **not** evidence that ``polyfill`` is
     wrong, and reading it that way cost this project several sessions.
@@ -1239,14 +1243,16 @@ def test_the_geographic_round_trip_loses_the_row_below_the_pole() -> None:
     Measured, the trip returns 99.9269 per cent of a border-absorbing
     cell, 50 per cent of the southern cap and 33.1111 per cent of a cell
     in row 999. Eight families survive it anyway, which is what makes the
-    loss look like an exception rather than the rule it is: the error is
-    the same everywhere and only its size changes with latitude.
+    loss look like an exception rather than the rule it is: off the
+    lattice, the error is the same everywhere and only its size changes
+    with latitude.
 
-    The southern cap is one of the eight. Its cell is the northern cap's
-    mirror and its round trip loses half the figure, but the half that
-    survives still covers the one child there is, so the trip comes back
-    exact. That is luck rather than correctness, and it is written down
-    here so a later reading does not take it for the latter.
+    The northern cap is one of the eight. Its cell is the southern cap's
+    mirror and its round trip loses half the figure as the southern cap's
+    does, but the half that survives still covers the one child there is,
+    so the trip comes back exact. That is luck rather than correctness,
+    and it is written down here so a later reading does not take it for
+    the latter.
 
     The direction that would preserve the shape is the other one --
     sample the straight edge in the plane, then invert the projection --

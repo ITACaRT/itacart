@@ -1725,6 +1725,8 @@ def test_module_exports_exactly_what_the_phase_promised() -> None:
         [
             "polyfill",
             "count_internal_cells",
+            "count_cells_in_rings",
+            "count_cells_in_blob",
             "vertex_to_cell",
             "cells_to_geometry",
             "densify_orthodromic",

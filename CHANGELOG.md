@@ -3,6 +3,117 @@
 Format based on [Keep a Changelog](https://keepachangelog.com/1.1.0/);
 versioning follows [SemVer](https://semver.org/).
 
+## [1.2.2] - 2026-12-15
+
+An exact count for a polygon whose vertices are cells. Two new functions count
+such a polygon from its cells, in integers, and `count_internal_cells` and
+`polyfill` give a polygon in degrees whose every vertex lies on the lattice
+the same reading. Counts and fills of such a polygon change where release
+1.2.1 departed from the exact count; every other polygon is read as in 1.2.1.
+The GeometryBlob, the encoder and the decoder, the indices, the TreeBlob, the
+DataTreeBlob and the hashes do not change.
+
+### Added
+
+- **`count_cells_in_rings(rings, resolution, geometry_type="POLYGON")`**
+  counts the cells of `resolution` a polygon of cells holds. A ring is a list
+  of atomic indices or of integers of the integer index, mixed if need be; a
+  POLYGON is a list of rings, exterior first, and a MULTIPOLYGON a list of
+  polygons, as `encode_geometry` takes them. Points and lines count 0.
+- **`count_cells_in_blob(blob, resolution)`** counts the polygon a GeometryBlob
+  carries, read from its bytes: the components and the order of their parts
+  give the exteriors and the holes. The header's edge and densification models
+  do not change the count, because the densification a producer declares is in
+  the cells it wrote.
+- Both read a vertex at the centre of its cell, or at the centroid of a
+  prime-meridian triangle, in whole sixths of a centimetre computed from the
+  index. No float, trigonometric function or geometry engine takes part in a
+  decision, so the count is exact and the same on every machine. Every edge
+  runs straight on the sinusoidal plane between two vertices, whatever its
+  length, and nothing is densified. A centre on the outline is moved an
+  infinitesimal distance east and, on an edge running exactly east-west,
+  north: west and south edges keep the centres on them, east and north edges
+  do not, in every quadrant alike, so counts add up across any cut, the
+  equator and the prime meridian included. The vertices may be cells of any
+  resolution, and the cells counted of any other, 1 to 13.
+- **A fill rule for rings that cross or touch**, as a polygon's rings can
+  once its vertices are moved to the centres of their cells: for each polygon,
+  the cells its exterior winds around and none of its holes does; then every
+  cell some polygon holds. A ring's direction does not matter. On synthetic
+  polygons it is the area `shapely.make_valid(method="structure")` builds from
+  the same rings, at every decision point off the outline.
+
+### Changed
+
+- **A polygon in degrees whose every vertex lies on the lattice is counted
+  exactly.** `count_internal_cells`, and `polyfill` under `center`, read a
+  polygon whose every vertex the vertex move of 1.2.1 reaches -- within a
+  micrometre of a point of the five-millimetre plane grid or of a meridian
+  centroid, in every ring of every part -- and which stays clear of the cells
+  that absorb the domain border and of the polar row, as the functions above
+  read its cells: in integers, every edge straight, nothing densified, a
+  centre on the outline moved east and then north. `polyfill` names exactly
+  the cells the count counts, and the squares its descent keeps or drops whole
+  are asked about by the same rule, so a polygon valid in degrees whose rings
+  touch on the plane is filled as it is counted. `intersects` and `contains`
+  read such a polygon's edges straight as well, with the vertices as
+  projected, and the three rules still nest. A polygon with a single vertex
+  off the lattice, or reaching the border, is read as in 1.2.1, bit for bit.
+
+  **The counts and fills of such a polygon change** wherever 1.2.1 departed
+  from its exact count. Measured on one Linux machine:
+  - an edge between east and 1:100 north of east, where the shift sent every
+    centre on the edge to the other side, or within about 0.05 degrees of the
+    shift's own direction, where the rounding of the shifted point did: by 3
+    to 10 cells, on south and north edges carrying nine lattice points between
+    their ends;
+  - a centre within a micrometre of an edge, which the shift moved across it:
+    by up to four cells, for edges of 130 to 500 m whose lattice steps have no
+    common factor;
+  - an edge at least as long as the densification threshold -- 505.1 m at
+    resolution 13, one kilometre at the others, measured on the ellipsoid --
+    which was read as a geodesic: an edge of 499.99 m on the plane, 523 m on
+    the ellipsoid near (-47, -22), moved a count of twenty million cells by
+    8 730.
+
+  The circle of 706 758 480 cells drawn through a thousand centroids, and its
+  cuts, count what they counted in 1.2.1: none of its edges is of these kinds.
+  A polygon whose rings cross on the plane, though not in degrees, is counted
+  by the fill rule above. A polygon not valid in degrees is still refused, and
+  so is one the vertex move makes invalid.
+- `count_internal_cells` counts a polygon on the lattice in the calling
+  process, whatever `n_jobs` says: the count is a sweep of the outline.
+- The unit tests are no longer a pre-push hook. The hook was written to run in
+  under a second and had grown to most of an hour; the CI runs the same tests
+  on every combination it tests.
+
+### Fixed
+
+- **The outline of a cell holds its descendants.** `cell_to_polygon` returns
+  a cell's corners, which lie on the lattice, and 1.2.1 read the kilometre
+  edges of a resolution-3 cell as geodesics: its outline held 39 cells more
+  than its ten billion resolution-13 descendants near (-47, -22), and 26 more
+  near (10, 45). It now holds them exactly, at every resolution.
+- The Quick Start of the README runs as written; its parcel was
+  `Polygon([...])`. A test runs it.
+- A test of the GeoJSON round trip named the southern cap among the families
+  the trip keeps, where the family it tests is the northern cap.
+
+### Known limitations
+
+- **A count, not an area.** The edges are straight between cells: a polygon
+  follows a geodesic as closely as the cells written along it do, and its
+  count is that polygon's.
+- **The ordinary grid.** A polygon whose box reaches a resolution-1 cell of
+  the last lattice column of a row, or of the polar row, is refused by the
+  counts from cells with a `DomainError`, up to one such cell, about ten
+  kilometres, short of them: those cells and their descendants along the
+  border have no centre on the lattice. `count_internal_cells` counts such a
+  polygon from its outline in degrees, as in 1.2.1.
+- **Off the lattice, the machine still decides** what it decided in 1.2.1:
+  near the points densification adds to a long edge, and near a vertex the
+  vertex move does not reach. Both are stated in `count_internal_cells`.
+
 ## [1.2.1] - 2026-11-21
 
 A correction to the rule that keeps a cell by its centre. Since 1.0.0 a centre

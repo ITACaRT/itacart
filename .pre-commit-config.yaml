@@ -13,10 +13,11 @@
 default_language_version:
   python: python3.12
 
-# Hooks run when committing unless they say otherwise. Without this line every
-# hook also runs on `git push` once the pre-push hook type is installed, which
-# the test hook below needs, and the formatters then run against whatever the
-# working tree holds at push time, generated files included.
+# Hooks run when committing. Without this line every hook would also run on
+# `git push` once the pre-push hook type is installed, and the formatters would
+# then run against whatever the working tree holds at push time, generated
+# files included. The test suite is not a hook: it runs for many minutes, and
+# the CI runs it on every combination it tests.
 default_stages: [pre-commit]
 
 repos:
@@ -69,16 +70,3 @@ repos:
         files: ^src/
         additional_dependencies:
           - shapely>=2.0
-
-  # -- Tests ----------------------------------------------------------------
-  # This ran in under a second when it was written. If it grows slow, move it
-  # to `stages: [pre-push]` or drop this block.
-  - repo: local
-    hooks:
-      - id: pytest-unit
-        name: pytest (tests/unit)
-        entry: pytest tests/unit -q
-        language: system
-        types: [python]
-        pass_filenames: false
-        stages: [pre-push]

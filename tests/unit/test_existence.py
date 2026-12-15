@@ -226,7 +226,7 @@ def test_the_census_puts_every_public_name_in_exactly_one_bucket() -> None:
     """No name escapes in silence, and the buckets partition the surface."""
     buckets = [classify(name) for name in itacart.__all__]
     assert all(buckets), "a public name fell out of the census"
-    assert len(itacart.__all__) == 171, "surface changed; update the counts below"
+    assert len(itacart.__all__) == 173, "surface changed; update the counts below"
 
     tally = {label: buckets.count(label) for label in set(buckets)}
     assert sum(tally.values()) == len(itacart.__all__)
@@ -234,7 +234,7 @@ def test_the_census_puts_every_public_name_in_exactly_one_bucket() -> None:
         "type": 20,
         "constant": 14,
         "no-arguments": 4,
-        "other-signature": 62,
+        "other-signature": 64,
         "fourth-form": 7,
         "lexical": 19,
         "refuses-as-syntax": 3,
@@ -492,6 +492,23 @@ def _geometry(cell: str) -> bytes:
     )
 
 
+def _beside(cell: str) -> str:
+    """The resolution-1 cell of the same column one row nearer the equator.
+
+    On the equator's own row, one row further from it. Its centre lies
+    straight north or south of the cell's, so a ring through the two
+    reaches no column the cell does not reach, and a refusal of the ring
+    is the cell's own.
+    """
+    row = int(cell[8:12])
+    return f"{cell[:8]}{row - 1 if row else 1:04d})"
+
+
+def _cell_rings(cell: str, other: str) -> list[list[str]]:
+    """A polygon of cells with ``cell`` among its vertices, for the counts."""
+    return [[cell, other, cell, other]]
+
+
 DATA_COUNT = itacart.DataVariable("n", "u32", op="sum", leaf_max=1)
 
 
@@ -573,6 +590,18 @@ CELL_CALLS: dict[str, Callable[[str], Any]] = {
         bytearray(_data_tree(c)), c, {"n": 1}
     ),
     "data_tree_schema": lambda c: itacart.data_tree_schema(_data_tree(c)),
+    "count_cells_in_rings": lambda c: itacart.count_cells_in_rings(
+        _cell_rings(c, _beside(c)), 13
+    ),
+    "count_cells_in_blob": lambda c: itacart.count_cells_in_blob(
+        _built(
+            itacart.encode_geometry,
+            _cell_rings(c, _beside(c)),
+            "POLYGON",
+            resolution=1,
+        ),
+        13,
+    ),
 }
 
 #: Names outside the index-first buckets whose arguments carry no cell:
@@ -615,6 +644,11 @@ TAKES_NO_CELL = frozenset(
     }
 )
 
+#: The cells of the corpus that absorb the domain border: the last column
+#: of each row and the polar caps. A count from cells stops short of them,
+#: because no lattice holds their centres.
+ABSORBING = frozenset(cell for cell in VALID if itacart.absorbs_border(cell))
+
 #: The refusals of a cell that exists, each with the exception it raises
 #: and words its message must carry. Asserted by equality, so a name that
 #: starts refusing a cell fails here, and so does one that stops.
@@ -626,6 +660,11 @@ TAKES_NO_CELL = frozenset(
 #: step is not defined at a clipped cell.
 DECLARED_REFUSALS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
     ("compactness", "GeometryError"): ("not a simple closed curve", POLAR_CAPS),
+    ("count_cells_in_rings", "DomainError"): ("the ordinary grid only", ABSORBING),
+    ("count_cells_in_blob", "DomainError"): (
+        "the ordinary grid only",
+        ABSORBING - POLAR_CAPS,
+    ),
     ("encode_geometry", "GeometryError"): ("does not serialize", POLAR_CAPS),
     ("encode_node", "InvalidIndexError"): ("does not serialize", POLAR_CAPS),
     ("encode_tree", "InvalidIndexError"): ("does not serialize", POLAR_CAPS),
@@ -645,6 +684,7 @@ DECLARED_REFUSALS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
 #: never receives the cell.
 BLOB_READERS = frozenset(
     {
+        "count_cells_in_blob",
         "count_vertices",
         "decode_geometry",
         "decode_node",
@@ -731,7 +771,7 @@ def test_every_name_that_takes_a_cell_is_reached() -> None:
     assert not in_table & TAKES_NO_CELL
     assert set(CELL_CALLS) <= set(itacart.__all__)
     assert BLOB_READERS <= set(CELL_CALLS)
-    assert len(_takes_a_cell()) == 41 + 19 + 3 + 5 + 15 + 4 + 7 + 7
+    assert len(_takes_a_cell()) == 41 + 19 + 3 + 5 + 15 + 4 + 7 + 7 + 2
 
 
 def test_a_cell_that_exists_is_accepted_or_its_refusal_is_declared() -> None:
@@ -1048,6 +1088,18 @@ CALLS_AT_10: dict[str, Callable[[str], Any]] = {
     "are_neighbor_cells": lambda c: itacart.are_neighbor_cells(c, _neighbour(c)),
     "cells_to_intervals": lambda c: itacart.cells_to_intervals(c, resolution=11),
     "child_position": lambda c: itacart.child_position(c),
+    "count_cells_in_rings": lambda c: itacart.count_cells_in_rings(
+        _cell_rings(c, _neighbour(c)), 13
+    ),
+    "count_cells_in_blob": lambda c: itacart.count_cells_in_blob(
+        _built(
+            itacart.encode_geometry,
+            _cell_rings(c, _neighbour(c)),
+            "POLYGON",
+            resolution=10,
+        ),
+        13,
+    ),
     "get_descendants": lambda c: list(itacart.get_descendants(c, 11)),
     "uncompact_cells": lambda c: list(itacart.uncompact_cells(c, 11)),
 }
@@ -1056,7 +1108,9 @@ CALLS_AT_10: dict[str, Callable[[str], Any]] = {
 #: first five are the limitation, and only the two pole cells meet them.
 #: The rest were declared before this release: compactness refuses a cell
 #: whose ring visits the pole twice, the binary codecs do not serialize row
-#: 1000, and ``deflect`` steps on the resolution-1 lattice alone.
+#: 1000, and ``deflect`` steps on the resolution-1 lattice alone. A count
+#: from cells stops short of row 1000, whose cells have no centre on the
+#: lattice, as it does in the resolution-1 sweep.
 DECLARED_REFUSALS_AT_10: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
     ("cell_to_children", "GeometryError"): (
         "could not be enumerated",
@@ -1079,6 +1133,10 @@ DECLARED_REFUSALS_AT_10: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
         frozenset(POLE_CELLS),
     ),
     ("compactness", "GeometryError"): ("has no compactness", frozenset(POLE_CELLS)),
+    ("count_cells_in_rings", "DomainError"): (
+        "the ordinary grid only",
+        ROW_1000_AT_10,
+    ),
     ("deflect", "ResolutionError"): ("is not a resolution-1 cell", frozenset(AT_10)),
     ("encode_geometry", "GeometryError"): ("does not serialize", ROW_1000_AT_10),
     ("encode_node", "InvalidIndexError"): ("does not serialize", ROW_1000_AT_10),

@@ -36,12 +36,23 @@ column holds triangles and has a descent of its own, see
 absorbs the border strip, the polar row and the two caps are walked by
 :func:`_fill_border_root`. No family is refused.
 
+Counts from cells
+-----------------
+
+A polygon whose vertices are cells is counted exactly, in integers, by
+:mod:`itacart._lattice_count`: :func:`count_cells_in_rings` and
+:func:`count_cells_in_blob` take the cells themselves, and
+:func:`count_internal_cells` and :func:`polyfill` give the same reading to
+a polygon in degrees whose every vertex lies on the lattice. No float,
+trigonometric function or geometry engine takes part in a decision there.
+
 Provenance: ``itacart_core/cell_filling.py``, ``densification.py``,
 ``geometry_blob.py`` (``canonicalize_rings``) and
 ``cadastral_processor/vertex_extractor.py``. Two of the seven functions
-have no counterpart there: ``cells_to_geometry`` is absent from all four
-files, and the origin's filling implements one containment mode of the
-three.
+that predate the counts from cells have no counterpart there:
+``cells_to_geometry`` is absent from all four files, and the origin's
+filling implements one containment mode of the three. The two counts from
+cells have none either.
 """
 
 from __future__ import annotations
@@ -51,8 +62,9 @@ import multiprocessing
 import threading
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Final, Literal, Sequence
+from typing import TYPE_CHECKING, Any, Final, Literal, Sequence, cast
 
+from . import _lattice_count as _lattice
 from .boundary import _CLIP_EPSILON_M, crosses_antemeridian, last_lattice_column
 from .cells import _ROW_LETTERS, cell_to_centroid, geo_to_cell
 from .constants import (
@@ -83,6 +95,8 @@ if TYPE_CHECKING:
 __all__ = [
     "polyfill",
     "count_internal_cells",
+    "count_cells_in_rings",
+    "count_cells_in_blob",
     "vertex_to_cell",
     "cells_to_geometry",
     "densify_orthodromic",
@@ -613,6 +627,37 @@ def _snap_vertex(x: float, y: float) -> tuple[float, float]:
     return x, y
 
 
+def _lattice_vertex(x: float, y: float) -> "_lattice.Point | None":
+    """The lattice point :func:`_snap_vertex` moves a vertex to, in integers.
+
+    ``None`` when the move finds no point: the vertex is not within
+    :data:`_SNAP_TOLERANCE` of a point of the grid or of a meridian
+    centroid. The comparisons are those of :func:`_snap_vertex`, in the
+    same order and on the same numbers, so the two agree on every vertex.
+    What this adds is the point in whole sixths of a centimetre, the unit
+    of :mod:`itacart._lattice_count`, read off the whole number of grid
+    steps, or off the row and the resolution of the centroid, and never
+    off the float the move produces.
+    """
+    steps_x = round(x / _SNAP_STEP)
+    steps_y = round(y / _SNAP_STEP)
+    if (
+        abs(x - steps_x * _SNAP_STEP) <= _SNAP_TOLERANCE
+        and abs(y - steps_y * _SNAP_STEP) <= _SNAP_TOLERANCE
+    ):
+        return _lattice.GRID_STEP * steps_x, _lattice.GRID_STEP * steps_y
+    if abs(x) <= _SNAP_TOLERANCE:
+        height = abs(y)
+        for resolution, side in zip(range(MAX_RESOLUTION, 0, -1), _MERIDIAN_SIDES):
+            row = round((height - side / 3.0) / side)
+            centroid = row * side + side / 3.0
+            if row >= 0 and abs(height - centroid) <= _SNAP_TOLERANCE:
+                units = _lattice.SIDES[resolution]
+                ordinate = row * units + units // 3
+                return 0, -ordinate if y < 0 else ordinate
+    return None
+
+
 def _snap_to_grid(plane: "BaseGeometry") -> "BaseGeometry":
     """A projected geometry with its lattice vertices moved onto the lattice.
 
@@ -1037,6 +1082,34 @@ def _auto_segment(resolution: int) -> float:
     return min(math.sqrt(4.0 * WGS84_A * cell_size(resolution)), 1000.0)
 
 
+class _ExactCentre:
+    """The ``center`` rule of a polygon on the lattice, in one lattice frame.
+
+    It stands where the tie-breaking shift stands in the descent
+    (:func:`_tie_shift`), and decides a leaf by its decision point rather
+    than by a shifted float. The point is the leaf's centre read off its
+    lattice anchor and rounded to whole units: the anchor is a whole
+    number of centimetres reached in a few float additions, nanometres
+    from its value, and a unit is 1.7 millimetres. The rule is
+    :class:`itacart._lattice_count.Oracle`, the one the count applies.
+    """
+
+    __slots__ = ("oracle", "x_sign", "y_sign")
+
+    def __init__(self, oracle: _lattice.Oracle, quadrant: str) -> None:
+        self.oracle = oracle
+        self.x_sign = -1 if quadrant[1] == "W" else 1
+        self.y_sign = -1 if quadrant[0] == "S" else 1
+
+    def keeps(self, u0: float, v0: float, side: float) -> bool:
+        """Whether the leaf with this anchor and side is counted."""
+        u = u0 + side / 2.0
+        v = v0 + side / 2.0
+        x = self.x_sign * round((u - v) * _lattice.UNITS_PER_METRE)
+        y = self.y_sign * round(v * _lattice.UNITS_PER_METRE)
+        return self.oracle.keeps((x, y))
+
+
 def _accept_leaf(
     prepared: "PreparedGeometry",
     containment: Containment,
@@ -1141,7 +1214,7 @@ def _fill_node(
     code: str,
     compact: bool,
     budget: _Budget,
-    shift: tuple[float, float],
+    shift: "tuple[float, float] | _ExactCentre",
 ) -> str | None:
     """Walk one node and return its index fragment, or ``None`` if empty.
 
@@ -1162,10 +1235,29 @@ def _fill_node(
     this is already the target.
 
     ``shift`` is the centre rule's tie-breaking shift in this lattice's
-    frame (:func:`_tie_shift`), handed down unchanged to the leaves.
+    frame (:func:`_tie_shift`), handed down unchanged to the leaves, or
+    the exact rule of a polygon on the lattice (:class:`_ExactCentre`).
+
+    With the exact rule ``prepared`` is an :class:`_ExactRegion`, and the
+    walk is :func:`_fill_exact_node`, which puts every square to the rule
+    itself, in integers.
     """
     from shapely.geometry import box
 
+    if isinstance(prepared, _ExactRegion):
+        return _fill_exact_node(
+            prepared,
+            u0,
+            v0,
+            side,
+            level,
+            target,
+            code,
+            compact,
+            budget,
+            cast(_ExactCentre, shift),
+        )
+    shifted = cast("tuple[float, float]", shift)
     square = box(u0, v0, u0 + side, v0 + side)
     if not prepared.intersects(square):
         return None
@@ -1176,7 +1268,7 @@ def _fill_node(
         budget.charge(_leaves_between(level, target))
         return code + _expansion(level, target)
     if level == target:
-        if _accept_leaf(prepared, containment, u0, v0, side, shift):
+        if _accept_leaf(prepared, containment, u0, v0, side, shifted):
             budget.charge(1)
             return code
         return None
@@ -1657,6 +1749,7 @@ def _fill_meridian_node(
     code: str,
     compact: bool,
     budget: _Budget,
+    exact: "_lattice.Oracle | None" = None,
 ) -> str | None:
     """Walk one prime-meridian triangle and return its index fragment.
 
@@ -1681,6 +1774,10 @@ def _fill_meridian_node(
     Codes come from :func:`itacart.boundary.child_code` on the grid
     position, so the fragment is emitted in index order and no merge is
     needed afterwards.
+
+    ``exact`` is the integer rule of a polygon on the lattice, given for
+    ``center`` only: a leaf triangle is then kept by its centroid in
+    units, and the parallelograms of the fold by :class:`_ExactCentre`.
     """
     from .boundary import child_code, meridian_child
 
@@ -1694,7 +1791,12 @@ def _fill_meridian_node(
         budget.charge(_leaves_between(level, target))
         return code + _expansion(level, target)
     if level == target:
-        if _accept_meridian_leaf(plane, containment, base, y_sign, side):
+        if exact is not None:
+            centroid = round((base + side / 3.0) * _lattice.UNITS_PER_METRE)
+            keep = exact.keeps((0, centroid if y_sign > 0 else -centroid))
+        else:
+            keep = _accept_meridian_leaf(plane, containment, base, y_sign, side)
+        if keep:
             budget.charge(1)
             return code
         return None
@@ -1722,6 +1824,7 @@ def _fill_meridian_node(
                     text,
                     compact,
                     budget,
+                    exact,
                 )
             else:
                 side_quadrant = hemisphere + ("E" if offset > 0 else "W")
@@ -1739,7 +1842,11 @@ def _fill_meridian_node(
                     text,
                     compact,
                     budget,
-                    _tie_shift(side_quadrant),
+                    (
+                        _tie_shift(side_quadrant)
+                        if exact is None
+                        else _ExactCentre(exact, side_quadrant)
+                    ),
                 )
             if fragment is not None:
                 parts.append(fragment)
@@ -1913,6 +2020,126 @@ def _count_node(
     return total
 
 
+def _screen(geometry: "BaseGeometry") -> None:
+    """Refuse what no reading of a geometry can fill, before any other step.
+
+    An invalid areal geometry, one that crosses the antemeridian outside
+    an extension zone, and one that reaches past 180 degrees outside a
+    zone. Shared by :func:`_prepare` and :func:`_on_lattice`, so that a
+    polygon on the lattice draws the refusals, in the order, that every
+    other geometry draws.
+    """
+    _refuse_invalid_area(geometry)
+    if crosses_antemeridian(geometry) and not _closes_at_a_pole(geometry):
+        raise AntemeridianError(
+            "geometry crosses 180 degrees longitude outside an extension "
+            "zone; split it at the antemeridian or express it with "
+            "longitudes past 180 inside a defined zone"
+        )
+    # Judged on what the caller supplied, before densification. A
+    # parallel is not a geodesic, so densifying the northern edge of a
+    # cell in the last row of a zone bulges it four metres past the
+    # zone's own latitude band -- measured, 0.000036 degrees at NE row
+    # 799. Refusing on that would refuse a footprint the caller wrote
+    # inside the zone, for something this package did to it afterwards.
+    _refuse_unzoned_extension(geometry)
+
+
+@lru_cache(maxsize=1)
+def _window_bounds() -> tuple[tuple[float, float, float, float], ...]:
+    """The box around each extension window, in degrees."""
+    return tuple(window.bounds for window in _extension_windows())
+
+
+def _projectable(lon: float, lat: float) -> bool:
+    """Whether the projection takes a position, rather than refusing it."""
+    return math.isfinite(lon) and math.isfinite(lat) and -90.0 <= lat <= 90.0
+
+
+def _off_at_first_sight(geometry: "BaseGeometry") -> bool:
+    """Whether a polygon's first vertex already rules it off the lattice.
+
+    Most polygons are off the lattice, and their first vertex says so;
+    reading them that way costs one projection, and leaves the screen to
+    the reading that follows, which runs it anyway. A first vertex the
+    projection would refuse rules the polygon off too, so that the
+    reading of every other polygon refuses it, with its own words. A first
+    vertex that lies in the box of an extension window decides nothing
+    here: the full question is asked, after the screen, as it is for a
+    polygon that may be on the lattice.
+    """
+    part = geometry.geoms[0] if geometry.geom_type == "MultiPolygon" else geometry
+    lon, lat = part.exterior.coords[0][:2]
+    if not _projectable(lon, lat):
+        return True
+    if any(
+        west <= lon <= east and south <= lat <= north
+        for west, south, east, north in _window_bounds()
+    ):
+        return False
+    return _lattice_vertex(*geodetic_to_sinusoidal(lon, lat)) is None
+
+
+def _on_lattice(
+    geometry: "BaseGeometry",
+) -> "tuple[BaseGeometry, list[list[list[_lattice.Point]]]] | None":
+    """A polygon with every vertex on the lattice, in integers, or ``None``.
+
+    The question that decides which reading the count and the fill give
+    a polygon. It is put to the vertices the caller wrote, after the
+    screen, after a part inside an extension zone has been carried past
+    180 degrees and after the projection, and **before** any
+    densification: every vertex of every ring of every part must be one
+    :func:`_snap_vertex` moves onto the grid, or onto a meridian
+    centroid, or finds already there. The polygon must also stay in the
+    ordinary grid (:func:`itacart._lattice_count.ordinary_domain`), clear
+    of the resolution-1 cells that absorb the domain border and of the
+    polar row.
+
+    Returns the projected plane geometry, undensified and unmoved, and
+    the polygon in units, as a list of polygons, each a list of rings
+    whose first is the exterior. ``None`` for anything else -- a point, a
+    line, an empty geometry, a vertex off the lattice, a polygon that
+    reaches the border -- which is then read as every geometry was read
+    before, with the densification, the move and the shift.
+    """
+    from shapely.geometry import MultiPolygon, Polygon
+
+    if geometry.is_empty or geometry.geom_type not in {"Polygon", "MultiPolygon"}:
+        return None
+    if _off_at_first_sight(geometry):
+        return None
+    _screen(geometry)
+    lifted = _lift_extensions(geometry)
+    polygons: list[list[list[_lattice.Point]]] = []
+    parts: list[Polygon] = []
+    # The plane geometry is built from the projections the vertices were
+    # tested on, which are the ones _project computes.
+    for part in getattr(lifted, "geoms", [lifted]):
+        rings: list[list[_lattice.Point]] = []
+        projected: list[list[tuple[float, float]]] = []
+        for ring in [part.exterior, *part.interiors]:
+            points: list[_lattice.Point] = []
+            coordinates: list[tuple[float, float]] = []
+            for lon, lat in list(ring.coords)[:-1]:
+                if not _projectable(lon, lat):
+                    return None
+                x, y = geodetic_to_sinusoidal(lon, lat)
+                point = _lattice_vertex(x, y)
+                if point is None:
+                    return None
+                points.append(point)
+                coordinates.append((x, y))
+            rings.append(points)
+            projected.append([*coordinates, coordinates[0]])
+        polygons.append(rings)
+        parts.append(Polygon(projected[0], projected[1:]))
+    if not _lattice.ordinary_domain(ring for polygon in polygons for ring in polygon):
+        return None
+    plane = parts[0] if lifted.geom_type == "Polygon" else MultiPolygon(parts)
+    return plane, polygons
+
+
 def _prepare(
     geometry: "BaseGeometry", resolution: int, densify: bool, *, snap: bool
 ) -> tuple["BaseGeometry", list[tuple[str, "_LatticeView"]]]:
@@ -1935,20 +2162,7 @@ def _prepare(
 
     if geometry.is_empty:
         return geometry, []
-    _refuse_invalid_area(geometry)
-    if crosses_antemeridian(geometry) and not _closes_at_a_pole(geometry):
-        raise AntemeridianError(
-            "geometry crosses 180 degrees longitude outside an extension "
-            "zone; split it at the antemeridian or express it with "
-            "longitudes past 180 inside a defined zone"
-        )
-    # Judged on what the caller supplied, before densification. A
-    # parallel is not a geodesic, so densifying the northern edge of a
-    # cell in the last row of a zone bulges it four metres past the
-    # zone's own latitude band -- measured, 0.000036 degrees at NE row
-    # 799. Refusing on that would refuse a footprint the caller wrote
-    # inside the zone, for something this package did to it afterwards.
-    _refuse_unzoned_extension(geometry)
+    _screen(geometry)
     if densify and geometry.geom_type in {"Polygon", "MultiPolygon"}:
         geometry = _densify_any(geometry, _auto_segment(resolution))
     geometry = _lift_extensions(geometry)
@@ -2016,14 +2230,30 @@ def polyfill(
     coincidence: see :func:`_accept_leaf`, and **The vertices drawn on
     the lattice** below for the one step ``center`` takes alone.
 
+    **A polygon on the lattice.** Under ``center``, a polygon whose every
+    vertex lies on the lattice -- the vertices **The vertices drawn on the
+    lattice** describes -- and which stays clear of the resolution-1 cells
+    that absorb the domain border and of the polar row is filled with
+    exactly the cells :func:`count_internal_cells` counts for it, and
+    decided as that count decides: in integers, every edge straight on the
+    plane between two vertices, whatever its length, nothing densified,
+    and a centre on the outline moved an infinitesimal distance east and,
+    on an edge running east-west, north. The squares the descent keeps or
+    drops whole are asked about by the same rule, in integers, so a
+    polygon valid in degrees whose rings touch on the plane is filled as
+    it is counted too.
+    ``intersects`` and ``contains`` read such a polygon's edges straight
+    too, with its vertices as projected.
+
     **The centre, not the anchor.** A cell's anchor is a vertex and lies
     on its own border, so an anchor test would award a cell by a point it
     shares with three neighbours, and ``contains`` would stop being a
     subset of ``center`` for every cell whose anchor sits on the outline.
     The centre is interior to the cell and has neither problem.
 
-    **A centre on the outline.** The centre is tested one micrometre east
-    and ten nanometres north of where it lies, on the sinusoidal plane.
+    **A centre on the outline.** Off the lattice, the centre is tested one
+    micrometre east and ten nanometres north of where it lies, on the
+    sinusoidal plane.
     A centre exactly on the outline then falls on one side of it, and of
     two geometries sharing an edge exactly one keeps the cell: west and
     south edges keep the centres on them, east and north edges do not.
@@ -2043,26 +2273,25 @@ def polyfill(
     projected; the three still nest, because the move is at most 1.4
     micrometres and no cell's centre lies that close to its own border.
 
-    What the rule leaves, sized in :func:`count_internal_cells`, comes in
-    two kinds. Alike on every platform, it departs from the exact count
-    of centres where an edge runs 1:100 north of east on the plane, the
-    shift's own direction, and keeps its centres on it, and where a
-    centre lies nearer an edge than the shift, at most a micrometre, and
-    changes side, tie or not; on a polygon drawn through cell centroids
-    the second takes an edge longer than about a hundred metres whose
-    lattice direction has no short step, and on any other polygon it is
-    all the shift changes, a few cells at resolution 13. Still decided by
-    the platform's last bits: near the points densification adds to an
-    edge of 505.1 m or more at resolution 13, one kilometre at the
-    others, and near a vertex the move does not reach, which includes
-    the centroids of the border-absorbing cells and the polar caps.
+    What the shift leaves is sized in :func:`count_internal_cells`, and a
+    polygon on the lattice meets none of it. Off the lattice, alike on
+    every platform, a centre nearer an edge than the shift, at most a
+    micrometre, changes side, tie or not: a few cells at resolution 13.
+    Still decided by the platform's last bits: near the points
+    densification adds to an edge of 505.1 m or more at resolution 13, one
+    kilometre at the others, and near a vertex the move does not reach,
+    which includes the centroids of the border-absorbing cells and the
+    polar caps.
 
     **Densification is applied, not assumed.** A straight edge on the
     plane is not a geodesic, so an undensified long edge fills the wrong
     cells in between and the result is a plausible, wrong cell set with
     no error raised. Areal input is therefore densified first, at the
     threshold :func:`_auto_segment` derives from the target resolution.
-    Pass an already densified geometry and the step is idempotent.
+    Pass an already densified geometry and the step is idempotent. A
+    polygon on the lattice is not densified: its edges run straight
+    between cells, and what follows a curve is the vertices written along
+    it.
 
     **The prime-meridian column.** Its cells are triangles straddling
     the line, so the ordinary descent cannot test them and a separate
@@ -2140,9 +2369,30 @@ def polyfill(
         )
 
     budget = _Budget()
-    plane, views = _prepare(
-        geometry, resolution, densify=True, snap=containment == "center"
-    )
+    lattice = _on_lattice(geometry)
+    exact: "_lattice.Oracle | None" = None
+    meridian_plane: "PreparedGeometry | None" = None
+    if lattice is not None and containment == "center":
+        # Refuses a figure the move makes invalid, as the reading below does.
+        _snap_to_grid(lattice[0])
+        # No question goes to the geometry engine: the descent prunes by the
+        # rule itself, in integers, so the fill names what the count counts
+        # even where the projection left rings touching on the plane.
+        exact = _lattice.Oracle(lattice[1])
+        views = _exact_views(exact, lattice[1])
+        meridian = _exact_meridian_rows(lattice[1])
+        meridian_plane = cast(
+            "PreparedGeometry",
+            _ExactRegion(_lattice.Region(lattice[1], exact, None)),
+        )
+    else:
+        plane, views = _prepare(
+            geometry,
+            resolution,
+            densify=lattice is None,
+            snap=containment == "center",
+        )
+        meridian = _meridian_rows(plane)
     lattices = dict(views)
     ordered: dict[str, list[str]] = {}
     for quadrant, view in views:
@@ -2151,7 +2401,9 @@ def polyfill(
             base: tuple[int, int, bool],
             _v: "_LatticeView" = view,
             _q: str = quadrant,
-            _s: tuple[float, float] = _tie_shift(quadrant),
+            _s: "tuple[float, float] | _ExactCentre" = (
+                _tie_shift(quadrant) if exact is None else _ExactCentre(exact, quadrant)
+            ),
         ) -> str | None:
             column, row, border = base
             code = f"{column:0{RES1_DIGITS}d}{RES1_SEPARATOR}{row:0{RES1_DIGITS}d}"
@@ -2193,11 +2445,10 @@ def polyfill(
     # names it. Prepended rather than appended: column 0 sorts before every
     # ordinary column, and the eastern root may not exist yet when the
     # geometry lies wholly west of the line.
-    meridian = _meridian_rows(plane)
     if meridian:
         from shapely.prepared import prep
 
-        prepared_plane = prep(plane)
+        prepared_plane = prep(plane) if meridian_plane is None else meridian_plane
         seam: dict[str, list[str]] = {}
         for hemisphere, row in meridian:
             code = f"{0:0{RES1_DIGITS}d}{RES1_SEPARATOR}{row:0{RES1_DIGITS}d}"
@@ -2234,6 +2485,7 @@ def polyfill(
                 code,
                 compact,
                 budget,
+                exact,
             )
             if fragment is not None:
                 seam.setdefault(hemisphere + "E", []).append(fragment)
@@ -2249,6 +2501,202 @@ def polyfill(
     if not roots:
         raise GeometryError(_covers_no_cell(geometry, containment))
     return SIBLING_SEPARATOR.join(roots)
+
+
+class _ExactRegion:
+    """The integer rule, standing where a prepared geometry stands in a fill.
+
+    :func:`_fill_node`, :func:`_fill_meridian_node` and :func:`_base_cells`
+    ask a prepared geometry two questions about a whole cell,
+    ``intersects`` and ``contains``. For a polygon on the lattice under
+    ``center`` this answers both by
+    :class:`itacart._lattice_count.Region`: a cell an edge passes through
+    intersects the polygon and is not contained in it, and any other cell
+    is kept or dropped whole by the rule at its centroid. The cell's
+    corners, whole centimetres reached in a few float additions, are
+    rounded to units. Shapely is asked nothing, so a polygon whose rings
+    touch or overlap on the plane is filled exactly as it is counted.
+    """
+
+    __slots__ = ("region", "_corners", "_answer")
+
+    def __init__(self, region: _lattice.Region) -> None:
+        self.region = region
+        self._corners: tuple[_lattice.Point, ...] = ()
+        self._answer = (False, False)
+
+    def _decide(self, cell: "Polygon") -> tuple[bool, bool]:
+        """Whether an edge passes through the cell, and whether it is kept whole."""
+        corners = tuple(
+            (
+                round(x * _lattice.UNITS_PER_METRE),
+                round(y * _lattice.UNITS_PER_METRE),
+            )
+            for x, y in list(cell.exterior.coords)[:-1]
+        )
+        if corners != self._corners:
+            meets = self.region.meets(corners)
+            self._corners = corners
+            self._answer = (meets, not meets and self.region.holds(corners))
+        return self._answer
+
+    def square(self, u0: float, v0: float, side: float) -> tuple[bool, bool]:
+        """:meth:`_decide` for a square of the descent, from its anchor and side."""
+        unit = _lattice.UNITS_PER_METRE
+        u_low, v_low = round(u0 * unit), round(v0 * unit)
+        u_high, v_high = round((u0 + side) * unit), round((v0 + side) * unit)
+        if self.region.meets_box(u_low, v_low, u_high, v_high):
+            return True, False
+        return False, self.region.holds_box(u_low, v_low, u_high, v_high)
+
+    def intersects(self, cell: "Polygon") -> bool:
+        """Whether the cell may hold a counted decision point."""
+        meets, kept = self._decide(cell)
+        return meets or kept
+
+    def contains(self, cell: "Polygon") -> bool:
+        """Whether every decision point in the cell is counted."""
+        return self._decide(cell)[1]
+
+
+def _fill_exact_node(
+    region: _ExactRegion,
+    u0: float,
+    v0: float,
+    side: float,
+    level: int,
+    target: int,
+    code: str,
+    compact: bool,
+    budget: _Budget,
+    centre: _ExactCentre,
+) -> str | None:
+    """:func:`_fill_node` under ``center`` for a polygon on the lattice.
+
+    The same walk, with each square put to the integer rule by its anchor
+    and side, so that no square is built as a geometry: a square no edge
+    passes through is kept or dropped whole by the rule at its centre, and
+    a leaf any edge passes through by the rule at its own centre.
+    """
+    meets, kept = region.square(u0, v0, side)
+    if kept:
+        if compact or level == target:
+            budget.charge(1)
+            return code
+        budget.charge(_leaves_between(level, target))
+        return code + _expansion(level, target)
+    if not meets:
+        return None
+    if level == target:
+        if centre.keeps(u0, v0, side):
+            budget.charge(1)
+            return code
+        return None
+    step = level + 1
+    divisor = linear_refinement_ratio(step)
+    child = side / divisor
+    parts: list[str] = []
+    for row in range(divisor):
+        for column in range(divisor):
+            fragment = _fill_exact_node(
+                region,
+                u0 + column * child,
+                v0 + row * child,
+                child,
+                step,
+                target,
+                _child_code(row, column, step),
+                compact,
+                budget,
+                centre,
+            )
+            if fragment is not None:
+                parts.append(fragment)
+    if not parts:
+        return None
+    if compact and _folds_into_its_parent(parts, divisor):
+        return code
+    return f"{code}{DESCENT_OPEN}{SIBLING_SEPARATOR.join(parts)}{DESCENT_CLOSE}"
+
+
+class _ExactView(_LatticeView):
+    """One quadrant of a polygon on the lattice, for a ``center`` fill.
+
+    The box it carries is the polygon's extent in the quadrant's lattice
+    frame, from which :func:`_base_cells` draws its candidates; the
+    questions about each candidate go to an :class:`_ExactRegion`.
+    """
+
+    def __init__(
+        self, region: _ExactRegion, bounds: tuple[float, float, float, float]
+    ) -> None:
+        from shapely.geometry import box
+
+        super().__init__(box(*bounds))
+        self._region = region
+
+    @property
+    def prepared(self) -> "PreparedGeometry":
+        """The exact region, in the place of a prepared geometry."""
+        return cast("PreparedGeometry", self._region)
+
+
+def _extent(
+    polygons: list[list[list[_lattice.Point]]],
+) -> tuple[int, int, int, int]:
+    """The box around every vertex, ``(x_low, y_low, x_high, y_high)``, in units."""
+    xs = [x for polygon in polygons for ring in polygon for x, _ in ring]
+    ys = [y for polygon in polygons for ring in polygon for _, y in ring]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _exact_views(
+    oracle: _lattice.Oracle, polygons: list[list[list[_lattice.Point]]]
+) -> list[tuple[str, "_LatticeView"]]:
+    """The quadrants a polygon on the lattice reaches, each with its region."""
+    x_low, y_low, x_high, y_high = _extent(polygons)
+    views: list[tuple[str, _LatticeView]] = []
+    for quadrant in QUADRANTS:
+        east, north = quadrant[1] == "E", quadrant[0] == "N"
+        a_low, a_high = (max(x_low, 0), x_high) if east else (max(-x_high, 0), -x_low)
+        v_low, v_high = (max(y_low, 0), y_high) if north else (max(-y_high, 0), -y_low)
+        if a_high <= 0 or v_high <= 0:
+            continue
+        unit = _lattice.UNITS_PER_METRE
+        bounds = (
+            (a_low + v_low) / unit,
+            v_low / unit,
+            (a_high + v_high) / unit,
+            v_high / unit,
+        )
+        region = _ExactRegion(_lattice.Region(polygons, oracle, quadrant))
+        views.append((quadrant, _ExactView(region, bounds)))
+    return views
+
+
+def _exact_meridian_rows(
+    polygons: list[list[list[_lattice.Point]]],
+) -> list[tuple[str, int]]:
+    """The meridian rows a polygon on the lattice may reach, as candidates.
+
+    The counterpart of :func:`_meridian_rows` from the box around the
+    vertices: every row of the strip within a resolution-1 side of the
+    meridian that the box reaches, north then south, each in order.
+    """
+    unit = _lattice.SIDES[1]
+    x_low, y_low, x_high, y_high = _extent(polygons)
+    if x_low >= unit or x_high <= -unit:
+        return []
+    rows: list[tuple[str, int]] = []
+    for hemisphere, low, high in (
+        ("N", max(y_low, 0), y_high),
+        ("S", max(-y_high, 0), -y_low),
+    ):
+        if high > 0:
+            rows += [
+                (hemisphere, row) for row in range(low // unit, (high - 1) // unit + 1)
+            ]
+    return rows
 
 
 def _covers_no_cell(geometry: "BaseGeometry", containment: str) -> str:
@@ -2637,6 +3085,10 @@ def _count_internal_cells_recursive(polygon: "Polygon", resolution: int) -> int:
     thread. Slow by design and not part of the public interface.
     """
     _check_resolution(resolution)
+    lattice = _on_lattice(polygon)
+    if lattice is not None:
+        _snap_to_grid(lattice[0])
+        return _lattice.count(lattice[1], resolution)
     total = 0
     plane, views = _prepare(polygon, resolution, densify=True, snap=True)
     lattices = dict(views)
@@ -2681,27 +3133,41 @@ def count_internal_cells(polygon: "Polygon", resolution: int, n_jobs: int = 1) -
     according to which side their centre falls, and the two errors
     cancel to first order. The origin counts the same way.
 
-    **A centre on the outline.** ``contains`` is false on the outline, so
-    a centre lying exactly on it would be counted by no polygon: not by
-    this one, and not by its neighbour across the edge. For a polygon
-    drawn through cell centroids that is every vertex and every lattice
-    point along every edge -- a square of 1 000 by 1 000 resolution-13
-    cells counted 998 001, its interior -- and which centres landed
-    exactly on the line, rather than a unit in the last place to either
-    side of it, depended on the C library that computed the projection.
-    So the point tested is the centre moved one micrometre east and ten
-    nanometres north on the sinusoidal plane. A centre on an edge then
-    lies on one side of it, and of two polygons sharing the edge exactly
-    one counts it: west and south edges count the centres on them, east
-    and north edges do not. Counts add up across a shared edge. A centre
-    farther from the outline than the shift, about a micrometre, never
-    changes side; one nearer than that can, tie or not, which is the
-    second case below, and it is what a polygon whose vertices are not
-    cell centres sees of the shift. On one Linux machine, against the
-    rule without it, that moved the count of one of 160 random polygons
-    at resolutions 6 to 10, by one cell, and of 34 of 39 at resolution 13,
-    where a cell is a centimetre wide, by at most six cells in counts of
-    up to two billion.
+    **A polygon on the lattice is counted exactly.** When every vertex of
+    every ring lies on the lattice -- moved onto it as **The vertices
+    drawn on the lattice** below describes -- and the polygon stays clear
+    of the resolution-1 cells that absorb the domain border and of the
+    polar row, the count is the one :func:`count_cells_in_rings` gives the
+    same cells. The vertices are read in whole sixths of a centimetre,
+    every edge runs straight on the plane between two vertices, whatever
+    its length, nothing is densified, and a centre on the outline is moved
+    an infinitesimal distance east and, on an edge running east-west,
+    north. Every decision is integer arithmetic, so the count is exact and
+    the same on every machine, and it costs a sweep of the outline rather
+    than a descent. A polygon with one vertex off the lattice, or reaching
+    the border, is read as the rest of this docstring describes, and as
+    release 1.2.1 read every polygon.
+
+    **A centre on the outline.** ``contains`` is false on the outline, so a
+    centre lying exactly on it would be counted by no polygon: not by this
+    one, and not by its neighbour across the edge. For a polygon drawn
+    through cell centroids that is every vertex and every lattice point
+    along every edge -- a square of 1 000 by 1 000 resolution-13 cells
+    counted 998 001, its interior -- and which centres landed exactly on the
+    line, rather than a unit in the last place to either side of it,
+    depended on the C library that computed the projection. So, off the
+    lattice, the point tested is the centre moved one micrometre east and
+    ten nanometres north on the sinusoidal plane. A centre on an edge then
+    lies on one side of it, and of two polygons sharing the edge exactly one
+    counts it: west and south edges count the centres on them, east and
+    north edges do not. Counts add up across a shared edge. A centre farther
+    from the outline than the shift, about a micrometre, never changes side;
+    one nearer than that can, tie or not, which is the second case below,
+    and it is what a polygon whose vertices are not cell centres sees of the
+    shift. On one Linux machine, against the rule without it, that moved the
+    count of one of 160 random polygons at resolutions 6 to 10, by one cell,
+    and of 34 of 39 at resolution 13, where a cell is a centimetre wide, by
+    at most six cells in counts of up to two billion.
 
     **The vertices drawn on the lattice.** The shift settles a centre on
     the outline only if the outline is where it was drawn. A polygon
@@ -2728,26 +3194,25 @@ def count_internal_cells(polygon: "Polygon", resolution: int, n_jobs: int = 1) -
     degree left one 1.6 micrometres off its point near the antemeridian,
     while twelve, or a float written out in full, keep every one within
     reach. A polygon the move makes invalid is refused, as any invalid
-    polygon is, and not repaired.
+    polygon is, and not repaired. A polygon whose every vertex the move
+    reaches is the polygon on the lattice above.
 
-    **What the rule decides otherwise than the exact count.** The exact
-    count is that of the lattice points a polygon keeps when each is
-    moved an infinitesimal distance in the shift's direction. With the
-    vertices on the lattice and no edge densified, the count departs from
-    it in two cases only, and in both it is the same on every machine,
-    because every number it compares is computed with the operations
-    above, and compared by the geometry engine's robust predicates, which
-    answer one input one way. Measured on one
-    Linux machine with Python 3.13, Shapely 2.2 and GEOS 3.14:
+    **What the shift decided otherwise than the exact count.** Release
+    1.2.1 read a polygon on the lattice through the shift as well, and
+    departed from its exact count in the three cases below, all but the
+    last alike on every machine. A polygon on the lattice meets none of
+    them now; a polygon off it has no exact count to depart from, and
+    meets the second. Measured on one Linux machine with Python 3.13,
+    Shapely 2.2 and GEOS 3.14:
 
-    * *An edge along the shift.* The shift points 1:100 north of east on
-      the plane, and a centre on an edge running that way stays on it
-      after the shift; its side is settled by the rounding of the
-      shifted point, not by the rule. At 22 degrees of latitude, in three
-      quadrants, on edges carrying nine lattice points between their
-      ends, the count departed from the exact one by up to ten cells for
-      edges within 0.053 degrees of that direction, and by none from
-      0.06 degrees on.
+    * *An edge between east and 1:100 north of it.* The shift points
+      1:100 north of east on the plane. Every centre on an edge running
+      between east and that direction went to the other side of the edge
+      than the exact rule sends it, and one on an edge within about 0.05
+      degrees of the shift's own direction went where the rounding of the
+      shifted point sent it. On south and north edges carrying nine
+      lattice points between their ends, near (-47, -22) and near
+      (10, 45), the count departed from the exact one by 3 to 10 cells.
     * *A centre nearer an edge than the shift.* A centre that is not on
       the outline but nearer to it than the shift's component across the
       edge, at most a micrometre, changes side; one exactly that far
@@ -2757,22 +3222,24 @@ def count_internal_cells(polygon: "Polygon", resolution: int, n_jobs: int = 1) -
       with no common factor in their steps moved the count by up to four
       cells each, and edges up to 80 m by none. On any other polygon it is
       the whole of what the shift changes, as measured above.
+    * *An edge it densified.* An edge at least as long as the
+      densification threshold, measured on the ellipsoid, was read as a
+      geodesic. An edge of 499.99 m on the plane, 523 m on the ellipsoid
+      near (-47, -22), moved the count of a polygon of twenty million
+      cells by 8 730; the outline of a resolution-3 cell, a kilometre a
+      side, held 39 cells more than its ten billion descendants there, and
+      26 more near (10, 45).
 
-    **What still depends on the machine.** Two things, and both are
-    points the move does not reach:
+    **What still depends on the machine.** Only off the lattice, two
+    things, and both are points the move does not reach:
 
     * *An edge this function densifies.* The polygon arrives in longitude
       and latitude, and an edge at least as long as the densification
-      threshold -- 505.1 m at resolution 13, one kilometre at the others
-      -- is read as a geodesic and gains points that are not on the
-      lattice; near them the decision is the platform's again. A polygon
-      whose edges are straight on the plane is counted as drawn only while
-      every edge stays below the threshold, and with a margin, because the
-      length is computed with the C library too. On a square of 20 km at
-      resolution 13, with the C library's results moved by a unit in the
-      last place to stand for four other platforms, a vertex every 400 m
-      kept the count exact on all four, and the corners alone let it move
-      by one cell on three.
+      threshold -- 505.1 m at resolution 13, one kilometre at the others,
+      measured on the ellipsoid -- is read as a geodesic and gains points
+      that are not on the lattice; near them the decision is the
+      platform's again. A polygon on the lattice is not densified,
+      whatever the length of its edges.
     * *A vertex not on the lattice.* A vertex the move does not reach is
       where the projection puts it, give or take the last bits, and a
       centre that lands within a few nanometres of an edge through it is
@@ -2817,7 +3284,8 @@ def count_internal_cells(polygon: "Polygon", resolution: int, n_jobs: int = 1) -
     would return the running total at the moment of passing it as though
     it were the count.
 
-    **How the descent is evaluated.** Level by level, in arrays. Every
+    **How the descent is evaluated.** Off the lattice, level by level, in
+    arrays. Every
     node of a level is asked the questions :func:`_count_node` asks --
     does the geometry meet the square, does it contain it -- with one
     Shapely call per question for up to :data:`_COUNT_BATCH` squares,
@@ -2866,7 +3334,8 @@ def count_internal_cells(polygon: "Polygon", resolution: int, n_jobs: int = 1) -
     every system. Without it each worker runs the script again as it
     starts, and the count fails with
     :class:`concurrent.futures.process.BrokenProcessPool`. A notebook
-    needs no guard. The count does not depend on ``n_jobs``.
+    needs no guard. The count does not depend on ``n_jobs``, and a polygon
+    on the lattice is counted in this process whatever ``n_jobs`` says.
 
     Provenance: ``itacart_core/cell_filling.py``
     (``polygon_to_cells_count``).
@@ -2879,8 +3348,10 @@ def count_internal_cells(polygon: "Polygon", resolution: int, n_jobs: int = 1) -
 
     Returns:
         Number of cells whose centre lies inside the polygon, a centre on
-        the outline counted on the side the shift sends it to (see **A
-        centre on the outline**).
+        the outline counted on the side the rule sends it to: east, then
+        north, on the lattice (see **A polygon on the lattice is counted
+        exactly**), and the shift's side off it (see **A centre on the
+        outline**).
 
     Raises:
         AntemeridianError: If the polygon crosses 180 degrees outside an
@@ -2894,6 +3365,11 @@ def count_internal_cells(polygon: "Polygon", resolution: int, n_jobs: int = 1) -
     """
     _check_resolution(resolution)
     _check_jobs(n_jobs)
+    lattice = _on_lattice(polygon)
+    if lattice is not None:
+        # Refuses a figure the move makes invalid, as the reading below does.
+        _snap_to_grid(lattice[0])
+        return _lattice.count(lattice[1], resolution)
     total = 0
     plane, views = _prepare(polygon, resolution, densify=True, snap=True)
     lattices = dict(views)
@@ -2909,6 +3385,263 @@ def count_internal_cells(polygon: "Polygon", resolution: int, n_jobs: int = 1) -
                     view.prepared, quadrant, column, row, resolution
                 )
     return total + _count_meridian(plane, lattices, resolution)
+
+
+# --------------------------------------------------------------------------
+# Counts from cells
+# --------------------------------------------------------------------------
+
+
+def _items(value: object, what: str) -> list[Any]:
+    """A list from an iterable argument, refusing a string or a scalar."""
+    if isinstance(value, (str, bytes)) or not hasattr(value, "__iter__"):
+        raise GeometryError(f"{what}, got {type(value).__name__}")
+    return list(value)
+
+
+def _cell_polygons(rings: Any, kind: str) -> list[list[list[Any]]]:
+    """The polygons a rings argument holds, each a list of rings of vertices.
+
+    A POLYGON is a list of rings, exterior first; a MULTIPOLYGON is a list
+    of polygons, each a list of rings, as :func:`itacart.encode_geometry`
+    takes them. The flat form of a MULTIPOLYGON is refused rather than
+    read as one polygon, because a flat list cannot say which hole
+    belongs to which polygon.
+    """
+    entries = _items(rings, "rings must be a list")
+    if not entries:
+        raise GeometryError("geometry has no rings")
+    what = (
+        "a MULTIPOLYGON is a list of polygons, each a list of rings"
+        if kind == "MULTIPOLYGON"
+        else "a POLYGON is a list of rings, each a list of vertices"
+    )
+    polygons: list[list[list[Any]]] = []
+    for polygon in entries if kind == "MULTIPOLYGON" else [entries]:
+        parts = [_items(ring, what) for ring in _items(polygon, what)]
+        if not parts:
+            raise GeometryError("a polygon has no rings")
+        if not all(parts):
+            raise GeometryError("geometry has an empty ring")
+        polygons.append(parts)
+    return polygons
+
+
+def _count_cell_polygons(
+    polygons: list[list[list[_lattice.Point]]], resolution: int
+) -> int:
+    """The count of a polygon of cells, once it is in units."""
+    if not _lattice.ordinary_domain(ring for polygon in polygons for ring in polygon):
+        raise DomainError(
+            "the polygon reaches a resolution-1 cell in the last lattice column "
+            "of its row, or in the polar row, and such a cell absorbs the domain "
+            "border and has no centre on the lattice; a count from cells covers "
+            "the ordinary grid only, and count_internal_cells counts such a "
+            "polygon from its outline in degrees"
+        )
+    return _lattice.count(polygons, resolution)
+
+
+def count_cells_in_rings(
+    rings: Sequence[Any], resolution: int, geometry_type: str = "POLYGON"
+) -> int:
+    """Count the cells a polygon of cells holds, exactly, in integers.
+
+    The polygon is drawn through cells: each vertex stands at the centre
+    of its cell, or at the centroid of a prime-meridian triangle, and each
+    edge is a straight line on the sinusoidal plane from one vertex to the
+    next, whatever its length. Nothing is densified. Whoever drew the
+    polygon placed its vertices, and a vertex they placed on a geodesic
+    is a cell like any other, so the polygon's fidelity to the geodesic
+    is theirs; the count adds no point that is not a cell.
+
+    A cell of ``resolution`` is counted when its centre -- a triangle's
+    centroid on the meridian -- lies inside the polygon. A centre on the
+    outline is moved infinitesimally east and, if the outline there runs
+    exactly east-west, infinitesimally north, and counts if that carries
+    it inside: west and south edges keep the centres on them, east and
+    north edges do not. East and north are the plane's, the same in every
+    quadrant, so the count adds up exactly across any cut, the equator
+    and the prime meridian included.
+
+    "Inside" is read by the structure of the rings, so that a polygon of
+    cells is counted even when its rings cross or touch -- which a
+    polygon can come to do when its vertices are moved to the centres of
+    their cells. For each polygon of a multipolygon, the cells its
+    exterior winds around, less those any of its holes winds around; then
+    every cell some polygon keeps. A ring's direction does not matter. On
+    a valid polygon this is its plain interior.
+
+    Every decision is integer arithmetic: coordinates are whole sixths of
+    a centimetre, read off the indices, and no float, trigonometric
+    function or geometry engine is consulted. The count is therefore the
+    same on every machine. What it does not give is the area: the edges
+    are straight between cells, and the area of the cells counted is the
+    area of that polygon, not of any curve its vertices were taken from.
+
+    The polygon must stay in the ordinary grid: no resolution-1 cell its
+    vertices span may lie in the last lattice column of its row, where a
+    cell absorbs the domain border, or in the polar row. Those cells have
+    no centre on the lattice. The test is made on the box around the
+    vertices, so it can refuse a polygon up to one resolution-1 cell,
+    about ten kilometres, short of them; :func:`count_internal_cells`
+    counts such a polygon from its outline in degrees.
+
+    Edges are read on the plane, so a ring is never read across the
+    antimeridian: one whose consecutive vertices lie on opposite sides
+    of it is read the other way round the plane, through Greenwich.
+
+    Args:
+        rings: For a POLYGON, a list of rings, exterior first; for a
+            MULTIPOLYGON, a list of polygons, each a list of rings, as
+            :func:`itacart.encode_geometry` takes them. A ring is a list of
+            vertices, each an atomic index or an integer of the integer
+            index (:func:`itacart.cell_to_int`); they may be mixed, and
+            cells of any resolution may serve. Closure is implicit, and a
+            ring given closed is read the same.
+        resolution: Resolution of the cells counted, 1 to 13.
+        geometry_type: ``"POLYGON"`` or ``"MULTIPOLYGON"``; ``"POINT"``,
+            ``"LINESTRING"`` and their multi forms hold no area and count
+            0, and their vertices are not read.
+
+    Returns:
+        The number of cells of ``resolution`` whose centre the polygon
+        holds.
+
+    Raises:
+        ResolutionError: If ``resolution`` is outside 1..13, or a vertex
+            is a whole quadrant.
+        UnsupportedGeometryTypeError: If ``geometry_type`` is unknown.
+        GeometryError: If ``rings`` is not shaped as the type says.
+        InvalidIndexError: If a vertex is neither an atomic index nor an
+            integer of the integer index.
+        NonExistentCellError: If a vertex names no cell.
+        DomainError: If the polygon leaves the ordinary grid, as above.
+
+    Example:
+        Four resolution-1 cells two columns and two rows apart frame a
+        square two cells wide on the plane, and its cells are counted
+        half-open at every resolution:
+
+        >>> square = ["NE(0001/0000)", "NE(0003/0000)",
+        ...           "NE(0003/0002)", "NE(0001/0002)"]
+        >>> count_cells_in_rings([square], 1)
+        4
+        >>> count_cells_in_rings([square], 3)
+        400
+        >>> from itacart import cell_to_int
+        >>> count_cells_in_rings([[cell_to_int(c) for c in square]], 2)
+        16
+    """
+    from .serialization.geometry_blob import GEOMETRY_TYPES, _geometry_type_code
+
+    _check_resolution(resolution)
+    kind = GEOMETRY_TYPES[_geometry_type_code(geometry_type)]
+    if kind not in ("POLYGON", "MULTIPOLYGON"):
+        return 0
+    polygons = [
+        [[_lattice.vertex_point(vertex) for vertex in ring] for ring in polygon]
+        for polygon in _cell_polygons(rings, kind)
+    ]
+    return _count_cell_polygons(polygons, resolution)
+
+
+def _blob_components(blob: bytes) -> tuple[str, list[list[list[Any]]]]:
+    """The geometry type and the components of a GeometryBlob, kept apart.
+
+    Read the way :func:`itacart.decode_geometry` reads the stream, with
+    the same checks, but keeping each component's parts together: the
+    first part of a component is its exterior and the rest are its holes,
+    which the decoded mapping, a flat list of rings, does not say. The
+    vertices are the decoder's own records, read in the stream's order.
+    """
+    from .exceptions import MalformedBlobError
+    from .serialization.geometry_blob import (
+        HEADER_SIZE_BYTES,
+        _read_header,
+        _read_stream,
+    )
+    from .serialization.tree_blob import _BitReader
+
+    header = _read_header(blob)
+    resolution = int(header["resolution"])
+    reader = _BitReader(bytes(blob), start_bit=HEADER_SIZE_BYTES * 8)
+    components: list[list[list[Any]]] = []
+    for _ in range(int(header["component_count"])):
+        parts: list[list[Any]] = []
+        for _ in range(reader.read(16)):
+            reader.read(4)  # the role: the first part of a component is its exterior
+            if reader.read(4):
+                raise MalformedBlobError("reserved part bits are set")
+            count = reader.read(16)
+            parts.append(_read_stream(reader, count, resolution))
+        components.append(parts)
+    left = reader.remaining_bits()
+    if left >= 8:
+        raise MalformedBlobError(f"{left} unread bits after the vertex stream")
+    if left and reader.read(left) != 0:
+        raise MalformedBlobError("trailing padding is not zero")
+    return str(header["geometry_type"]), components
+
+
+def count_cells_in_blob(blob: bytes, resolution: int) -> int:
+    """Count the cells a GeometryBlob's polygon holds, exactly, in integers.
+
+    :func:`count_cells_in_rings` on the polygon the blob carries, read
+    from its bytes: the components and the order of their parts give the
+    exteriors and the holes, and every vertex is the cell the stream
+    writes. An auditor holding only the bytes reaches the count without
+    the producer's software, and without a float on the way.
+
+    The header's edge and densification models do not change the count.
+    Every edge is read straight on the plane between its two cells: the
+    densification a producer declares is already in the cells it wrote,
+    and the count adds nothing between them.
+
+    Args:
+        blob: A GeometryBlob, as :func:`itacart.encode_geometry` writes.
+        resolution: Resolution of the cells counted, 1 to 13.
+
+    Returns:
+        The number of cells of ``resolution`` whose centre the polygon
+        holds; 0 for a blob of points or lines.
+
+    Raises:
+        ResolutionError: If ``resolution`` is outside 1..13.
+        MalformedBlobError: If the bytes are not a well-formed blob.
+        NonExistentCellError: If a vertex names no cell.
+        DomainError: If the polygon leaves the ordinary grid, as
+            :func:`count_cells_in_rings` states.
+
+    Example:
+        >>> from itacart import encode_geometry
+        >>> square = ["NE(0001/0000)", "NE(0003/0000)",
+        ...           "NE(0003/0002)", "NE(0001/0002)"]
+        >>> blob = encode_geometry([square], "POLYGON", resolution=1)
+        >>> count_cells_in_blob(blob, 3)
+        400
+    """
+    _check_resolution(resolution)
+    kind, components = _blob_components(blob)
+    if kind not in ("POLYGON", "MULTIPOLYGON"):
+        return 0
+    polygons = [
+        [
+            [
+                _lattice.cell_point(
+                    vertex.quadrant,
+                    vertex.column,
+                    vertex.row,
+                    vertex.refinements,
+                    vertex.to_index(),
+                )
+                for vertex in part
+            ]
+            for part in component
+        ]
+        for component in components
+    ]
+    return _count_cell_polygons(polygons, resolution)
 
 
 # --------------------------------------------------------------------------
