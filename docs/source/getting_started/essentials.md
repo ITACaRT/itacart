@@ -97,7 +97,7 @@ the single largest source of surprise in the library.
 
 The table below is built when this page is compiled, by calling each function
 twice — once with a single cell, once with a composite index of three — and
-reporting what came back.
+reporting what came back, or what was refused.
 
 ```{code-cell} python
 :tags: [remove-input]
@@ -121,7 +121,10 @@ def shape(value):
     return type(value).__name__
 
 def call(fn, arg, **kw):
-    out = fn(arg, **kw)
+    try:
+        out = fn(arg, **kw)
+    except itacart.NonAtomicIndexError:
+        return "refused: one cell only"
     return shape(list(out) if isinstance(out, types.GeneratorType) else out)
 
 calls = [("get_parent", itacart.get_parent, {}),
@@ -140,16 +143,20 @@ for name, fn, kw in calls:
     print(f"{name:<28}{call(fn, one, **kw):<22}{call(fn, three, **kw)}")
 ```
 
-Two rules and one exception.
+Two rules and two exceptions.
 
 A function answering **one value per cell** gives the bare value for a single
 cell and a list aligned with `decompose()` order for a composite index. A
 function answering **many values per cell** gives the flat list for a single
 cell and a list of lists for a composite one.
 
-`get_children` is the exception: it groups **always**, so
+`get_children` is one exception: it groups **always**, so
 `list(get_children(cell))` has length one and the children are inside it. Pass
 `flatten=True` to read them directly.
+
+The neighbourhood is the other. `get_neighbor`, `grid_disk` and `grid_ring`
+take one cell, and refuse a composite index with `NonAtomicIndexError`; ask
+them once per cell of `decompose()`.
 → [Composition & Decomposition](../concepts/index_and_hierarchy/composition_and_decomposition.md)
 
 ## 7. Coordinate order

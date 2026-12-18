@@ -306,26 +306,76 @@ def _first_column(quadrant: str) -> int:
     return 1 if quadrant[1] == "W" else 0
 
 
-def _require_ordinary(quadrant: str, column: int, row: int, cell: str) -> None:
+def standing(quadrant: str, column: int, row: int, refined: bool) -> str:
+    """Where a resolution-1 address stands, from the table alone.
+
+    One of four answers, and the one predicate the count from cells and
+    the integer neighbourhood both ask:
+
+    - ``"ordinary"``: a cell of the ordinary grid, or a descendant of one;
+    - ``"border"``: the cell in the last lattice column of its row, which
+      absorbs the domain border, or a descendant of it. Its children can
+      be spelled under the next column -- ``NE(2004/0000(3))`` is a child
+      of ``NE(2003/0000)`` -- so with ``refined`` set, the next column is
+      the border too, whether or not that particular spelling exists;
+    - ``"polar"``: the polar row, which holds the two caps;
+    - ``"absent"``: a column before the first of its quadrant, past the
+      next one, the next one without a refinement code, or any column of
+      a polar row the quadrant does not reach. No such address names a
+      cell.
+
+    Args:
+        quadrant: One of ``NE``, ``NW``, ``SE``, ``SW``.
+        column: Resolution-1 column.
+        row: Resolution-1 row.
+        refined: Whether the address goes on below resolution 1.
+    """
+    if row > POLAR_ROW:
+        return "absent"
+    first, last = _first_column(quadrant), last_column(quadrant, row)
+    if (
+        column < first
+        or last < first
+        or column > last + 1
+        or (column == last + 1 and not refined)
+    ):
+        return "absent"
+    if row == POLAR_ROW:
+        return "polar"
+    if column >= last:
+        return "border"
+    return "ordinary"
+
+
+def _require_ordinary(
+    quadrant: str, column: int, row: int, cell: str, refined: bool = False
+) -> None:
     """Refuse a cell that does not exist, or one outside the ordinary grid.
 
     A resolution-1 cell in the last lattice column of its row absorbs the
     domain border, and the polar row holds the caps: the centroid of such
     a cell, or of a descendant that inherits the border, follows no
-    lattice formula, so a count from cells stops short of them.
+    lattice formula, so a count from cells stops short of them. A child
+    of the border cell spelled under the next column is one of those
+    descendants, and is refused as one rather than as a spelling that
+    names nothing.
     """
-    if (
-        column < _first_column(quadrant)
-        or row > POLAR_ROW
-        or column > last_column(quadrant, row)
-    ):
+    place = standing(quadrant, column, row, refined)
+    if place == "absent":
         raise NonExistentCellError(f"{cell!r} names no cell")
-    if row == POLAR_ROW:
+    if place == "polar":
         raise DomainError(
             f"{cell!r} lies in the polar row, whose cells have no centre on "
             "the lattice; a count from cells covers the ordinary grid only"
         )
-    if column == last_column(quadrant, row):
+    if place == "border" and column > last_column(quadrant, row):
+        raise DomainError(
+            f"{cell!r} is a child of the cell in the last lattice column of "
+            "its row, spelled under the next column; that cell absorbs the "
+            "domain border and has no centre on the lattice; a count from "
+            "cells covers the ordinary grid only"
+        )
+    if place == "border":
         raise DomainError(
             f"{cell!r} lies in the last lattice column of its row, which "
             "absorbs the domain border and has no centre on the lattice; a "
@@ -362,7 +412,7 @@ def cell_point(
         DomainError: If the cell lies in a resolution-1 cell that absorbs
             the domain border, or in the polar row.
     """
-    _require_ordinary(quadrant, column, row, cell)
+    _require_ordinary(quadrant, column, row, cell, bool(codes))
     y_sign = -1 if quadrant[0] == "S" else 1
     unit = SIDES[1]
     side = unit

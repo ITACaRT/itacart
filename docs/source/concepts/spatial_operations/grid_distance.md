@@ -40,9 +40,9 @@ whether two parcels are within a few cells of each other, how far a traversal
 has to run, how wide a buffer in cells should be. It is integer, it is computed
 from the indices alone, and it never touches geometry.
 
-It is also the natural companion to rings and disks — a cell is in
-`grid_disk(origin, k)` exactly when its grid distance from the origin is at
-most `k` under the same metric.
+It is also the natural companion to rings and disks — wherever the disk
+answers, a cell is in `grid_disk(origin, k)` exactly when its grid distance
+from the origin is at most `k` under the same metric.
 
 ## What it is not
 

@@ -1,9 +1,23 @@
 """Neighbourhood and adjacency on the parallelogram lattice.
 
-Completes OGC DGGS Core requirement 17. Adjacency is derived from the index
-strings alone; coordinates are never consulted to *find* a neighbour, only
-:func:`itacart.boundary.is_valid_cell` is asked whether the neighbour exists,
-and that predicate is closed form in the cosine of the latitude.
+Completes OGC DGGS Core requirement 17, by two routes.
+
+:func:`get_neighbor`, :func:`grid_disk` and :func:`grid_ring` answer in
+integer arithmetic: the index is read into whole numbers, stepped on the
+square grid of :mod:`itacart._lattice_neighbors` and written back, with no
+contour, no geodesic and no floating-point comparison anywhere, so the
+answer is the same on every machine. That grid describes the ordinary
+cells, and the three refuse the cells that absorb the domain border at the
+end of every row and the polar row, as the count from cells does.
+
+The edge relations -- :func:`are_neighbor_cells`, :func:`cell_to_edges`,
+:func:`cells_to_directed_edge` -- read the same integer frame where it
+answers, and along the domain border fall back to the route the three took
+before: adjacency derived from the index strings, with
+:func:`itacart.boundary.is_valid_cell` asked whether the neighbour exists,
+and measured against the cell rings inside the geometric exception set. So
+they answer along the border too. :func:`deflect` keeps that route
+throughout.
 
 The cell is a parallelogram sheared by 45 degrees, with its base equal to its
 height, so a step toward the pole also moves one column toward the prime
@@ -41,6 +55,7 @@ from shapely.geometry import LineString, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import snap
 
+from . import _lattice_neighbors as _lattice
 from ._existence import require_existing_cells
 from .boundary import (
     ZONE_ROWS,
@@ -200,8 +215,8 @@ def _lattice_direction(quadrant: str, direction: Direction) -> Direction:
     return cast(Direction, text)
 
 
-def get_neighbor(index: str, direction: Direction) -> str | None | list[str | None]:
-    """Single adjacent cell in a given direction.
+def get_neighbor(index: str, direction: Direction) -> str | None:
+    """Single adjacent cell in a given direction, in integer arithmetic.
 
     Directions are true compass points in every quadrant: ``"N"`` is
     cardinal north and ``"E"`` is cardinal east whether the cell sits east
@@ -209,76 +224,65 @@ def get_neighbor(index: str, direction: Direction) -> str | None | list[str | No
     cardinal four share an edge with the origin; the diagonal four share
     only a vertex.
 
-    Inside, the lattice counts columns away from the meridian and rows
-    away from the equator, which is what lets one piece of arithmetic
-    serve four quadrants. :func:`_lattice_direction` is the seam.
+    The answer is arithmetic from end to end. The index is read into whole
+    numbers, the step is taken on the square grid the lattice becomes once
+    each side of the prime meridian is rectified and the two sides are
+    folded into one, and the cell reached is written back as an index;
+    :mod:`itacart._lattice_neighbors` sets the frame out. No contour is
+    built and no floating-point number is compared, so the answer is the
+    same on every machine.
 
-    **Reciprocity is not promised.** This is a directional selector, not
-    an involution. Where a row's last column shifts between rows, the
-    step back from the answer can land one column off the origin.
-    Enumerated over the four border families -- meridian, last column,
-    equator and polar row, every cell of each, in four quadrants --
-    6,338 such pairs out of 102,090. Every one of them was classified,
-    and every one is the same case: the answer genuinely touches its
-    origin, and the origin is genuinely among the answer's neighbours.
-    None is a step that missed, and none is the tie-break of
-    :func:`cell_to_edges` choosing differently. What varies is the
-    length of the row.
+    **The prime-meridian triangle** has two sides, a base and an apex.
+    ``"E"`` and ``"W"`` are its sides. The direction of its base --
+    ``"S"`` in the north, ``"N"`` in the south -- names the eastern half
+    of the base, which two cells share. The two diagonals on the side of
+    the base name the corners of the base, and the three directions on
+    the side of the apex answer ``None``. The triangles beyond the apex
+    and below the middle of the base touch it at a single point, which no
+    direction names; :func:`grid_disk` reaches them.
 
-    Geometric adjacency *is* symmetric -- :func:`are_neighbor_cells`
-    answers the same from either side -- and that is the invariant to
-    compose on.
-
-    **The diagonals are lattice steps.** ``"NE"`` moves one column and
-    one row, which is geographically north-east everywhere except at the
-    last column of a row, where the shear can carry the answer the other
-    way in longitude: 4,382 of 25,572 diagonal pairs in that family, and
-    none at all in the other three. The cardinal four are true compass
-    points everywhere, with zero exceptions in 102,090 enumerated
-    pairs.
-
-    Derivation is lexical: the direction's displacement is added to the
-    ``XXXX/YYYY`` pair and nothing else is consulted. Existence is a separate
-    question, delegated to :func:`itacart.boundary.is_valid_cell`, and when
-    the lexical target does not exist the step is handed to :func:`deflect`.
+    **Reciprocity is not promised**, and where it fails is measured. Both
+    cells under a triangle's base step poleward onto the triangle, which
+    steps back onto the eastern one. And the two cells beside a triangle
+    meet at its apex, which each of them sees at its own poleward corner,
+    so the diagonal from one to the other is not the opposite of the
+    diagonal back. Enumerated over every cell within three columns of the
+    prime meridian, in bands of rows at the equator and across row
+    boundaries, at every resolution, those are the only steps that do not
+    come back. Geometric adjacency is symmetric -- :func:`grid_disk` holds
+    ``b`` around ``a`` exactly when it holds ``a`` around ``b`` -- and that
+    is the invariant to compose on.
 
     Args:
-        index: Compositional index string.
-        direction: One of the eight lattice directions.
+        index: Atomic index string.
+        direction: One of the eight compass directions.
 
     Returns:
-        The neighbour index, or ``None`` where no cell exists on that side,
-        for a single cell; or a positionally aligned list.
+        The neighbour index, or ``None`` where no cell lies on that side,
+        which is the side of a triangle's apex.
 
     Raises:
+        NonAtomicIndexError: If the index separates several cells with a
+            comma. The comma is looked for before anything else is read.
+        InvalidIndexError: If the index is not a string, or is malformed.
+        ResolutionError: If the index is a whole quadrant.
+        NonExistentCellError: If the index names no cell.
+        DomainError: If the cell lies in a resolution-1 cell that absorbs
+            the domain border at the end of its row, or in the polar row,
+            or in a descendant of either; or if the step lands in one of
+            those cells or past the last column of a row. The integer
+            frame describes the ordinary grid, and those cells are where
+            it stops.
         ValueError: If ``direction`` is not one of the eight. An invalid
             member of a closed vocabulary is a caller mistake, not a
             statement about a cell, and the package refuses that class with
             the built-in exception everywhere it occurs: ``containment``,
             ``coverage``, ``edge_model``, ``zone``, ``direction`` and
             ``metric``. The package's own hierarchy is reserved for what is
-            wrong with an index or with the domain.
-        ResolutionError: If the cell is not at resolution 1. Descent through
-            the refinement alphabets is not yet implemented here.
-        DomainError: If the cell sits in the geometric exception set, where
-            the step is real but no lexical rule names it. See :func:`deflect`.
-        NonExistentCellError: If any cell of the index names no cell.
-            The predicate is the arbiter and the contract ends there:
-            a spelling it denies is refused rather than answered for
-            the cell it would otherwise fold onto.
+            wrong with an index or with the domain. The index is judged
+            first.
     """
-    require_existing_cells(index)
-    if direction not in LATTICE_STEP:
-        raise ValueError(
-            f"{direction!r} is not a lattice direction; expected one of "
-            f"{sorted(LATTICE_STEP)}"
-        )
-    atoms = decompose(index)
-    results = [
-        _neighbor_of_atom(atom, _lattice_direction(atom[:2], direction))
-        for atom in atoms
-    ]
-    return results[0] if len(results) == 1 else results
+    return _lattice.neighbour(index, direction)
 
 
 def _lexical_target(cell: str, direction: Direction) -> tuple[str, int, int]:
@@ -306,10 +310,6 @@ def _neighbor_of_atom(cell: str, direction: Direction) -> str | None:
     rather than hidden: :func:`cell_to_edges` returns all of them.
     """
     resolution = get_resolution(cell)
-    if resolution < 1:
-        raise ResolutionError(
-            f"{cell!r} is a quadrant; a quadrant has no lattice neighbour"
-        )
     if _is_exceptional(cell) or (resolution > 1 and _has_exceptional_ancestor(cell)):
         return _by_contact(cell, direction)
     try:
@@ -931,6 +931,22 @@ def _edge_neighbors(cell: str) -> tuple[str, ...]:
     return _contacts(cell)[0]
 
 
+def _edge_cells(cell: str) -> tuple[str, ...]:
+    """Every cell sharing an edge with this one, the exact contact where it can.
+
+    On the ordinary grid that is the Manhattan ring of the integer frame,
+    which is the exact contact between the cells. Where the frame stops --
+    a cell along the domain border, or one whose ring reaches such a cell
+    -- the measured contact sets answer, as they did for every cell before.
+    """
+    try:
+        return tuple(_lattice.shells(cell, 1, "manhattan")[1])
+    except (DomainError, ResolutionError):
+        # Along the border, and for a whole quadrant, whose refusal the
+        # measured route words as it always has.
+        return _edge_neighbors(cell)
+
+
 def _vertex_neighbors(cell: str) -> tuple[str, ...]:
     """Every cell meeting this one at a single vertex."""
     return _contacts(cell)[1]
@@ -947,104 +963,56 @@ def _atoms(index: str) -> list[str]:
     return decompose(index)
 
 
-def _directions(metric: Metric) -> tuple[Direction, ...]:
-    """Directions a metric may step in.
-
-    Chebyshev admits the diagonals, which meet the origin at a vertex, so its
-    unit disk is the nine cells around a lattice point. Manhattan admits only
-    the edge steps, so its unit disk is five.
-    """
-    if metric == "chebyshev":
-        return _CARDINALS + _DIAGONALS
-    if metric == "manhattan":
-        return _CARDINALS
-    raise ValueError(
-        f"{metric!r} is not a lattice metric; expected chebyshev or manhattan"
-    )
-
-
-def _expand(origin: str, k_distance: int, metric: Metric) -> list[set[str]]:
-    """Shells around one origin: index ``n`` holds the cells at exactly ``n`` steps.
-
-    Breadth-first over :func:`get_neighbor`, so the shape of the boundary is
-    whatever the deflections say it is rather than something this function
-    assumes. Composing steps is also what keeps the result symmetric: a shell
-    is a set, and set membership cannot disagree with itself.
-    """
-    if k_distance < 0:
-        raise ValueError(f"k_distance must not be negative, got {k_distance}")
-    _directions(metric)
-    shells: list[set[str]] = [{origin}]
-    seen = {origin}
-    for _ in range(k_distance):
-        frontier: set[str] = set()
-        for cell in shells[-1]:
-            frontier |= {n for n in _touching(cell, metric) if n not in seen}
-        seen |= frontier
-        shells.append(frontier)
-    return shells
-
-
-def _shape_result(
-    per_origin: list[list[str]], dedupe: bool, flatten: bool, single: bool
-) -> list[str] | list[list[str]]:
-    """Apply the dedupe and flatten options to one result per origin."""
-    if dedupe:
-        counts: dict[str, int] = {}
-        for group in per_origin:
-            for cell in group:
-                counts[cell] = counts.get(cell, 0) + 1
-        per_origin = [[c for c in group if counts[c] == 1] for group in per_origin]
-    if single:
-        return per_origin[0]
-    if flatten:
-        return sorted({cell for group in per_origin for cell in group})
-    return per_origin
-
-
 def grid_disk(
     index: str,
     k_distance: int = 1,
     metric: Metric = "chebyshev",
     dedupe: bool = False,
     flatten: bool = False,
-) -> list[str] | list[list[str]]:
+) -> list[str]:
     """Cells within ``k`` grid steps of the origin, the origin included.
 
     ``chebyshev`` admits diagonal steps, giving a filled rhombus on the
     lattice; ``manhattan`` admits only axis steps, giving a filled diamond. In
-    the interior the unit disks hold nine and five cells respectively.
+    the interior the unit disks hold nine and five cells respectively, and
+    so do they around a prime-meridian triangle; the two triangles that
+    meet at the equator hold seven and four, because the middle of their
+    shared base is no vertex of any other cell.
+
+    The disk is composed of steps, breadth first, on the integer frame of
+    :func:`get_neighbor`, and every step is checked against the domain as
+    it is taken: no contour, no geodesic, no floating-point comparison.
 
     Args:
-        index: Compositional index string.
+        index: Atomic index string.
         k_distance: Ring radius in grid steps.
         metric: Lattice metric to expand under.
-        dedupe: When the input holds several cells, drop cells that appear in
-            more than one disk. Breaks positional alignment, so it is off by
-            default.
-        flatten: When the input holds several cells, ``False`` returns one
-            list per input cell; ``True`` returns a single flat list.
+        dedupe: Accepted for the callers of earlier versions and without
+            effect: an index of one cell has no second disk to share cells
+            with.
+        flatten: Accepted for the same callers and without effect: the
+            answer is always one flat list.
 
     Returns:
-        A cell list for a single origin, or a list of lists aligned with
-        :func:`itacart.index.decompose`.
+        The cells, sorted, with the origin spelled as it was given.
 
     Raises:
+        NonAtomicIndexError: If the index separates several cells with a
+            comma. The comma is looked for before anything else is read.
+        InvalidIndexError: If the index is not a string, or is malformed.
+        ResolutionError: If the index is a whole quadrant.
+        NonExistentCellError: If the index names no cell.
+        DomainError: If the origin lies in a resolution-1 cell that absorbs
+            the domain border at the end of its row, or in the polar row,
+            or in a descendant of either, whatever ``k_distance`` is; or if
+            any step of the disk lands in one of those cells or past the
+            last column of a row.
         ValueError: If ``k_distance`` is negative or ``metric`` is unknown.
-        DomainError: If the disk reaches the geometric exception set, where a
-            direction is multivalued and composing steps would lose cells
-            silently.
-        NonExistentCellError: If any cell of the index names no cell.
-            The predicate is the arbiter and the contract ends there:
-            a spelling it denies is refused rather than answered for
-            the cell it would otherwise fold onto.
+            The index is judged first.
     """
-    require_existing_cells(index)
-    atoms = _atoms(index)
-    per_origin = [
-        sorted(set().union(*_expand(atom, k_distance, metric))) for atom in atoms
-    ]
-    return _shape_result(per_origin, dedupe, flatten, len(atoms) == 1)
+    return sorted(
+        cell for shell in _lattice.shells(index, k_distance, metric) for cell in shell
+    )
 
 
 def grid_ring(
@@ -1053,32 +1021,40 @@ def grid_ring(
     metric: Metric = "chebyshev",
     dedupe: bool = False,
     flatten: bool = False,
-) -> list[str] | list[list[str]]:
+) -> list[str]:
     """Cells at exactly ``k`` grid steps, the hollow shell of a disk.
 
+    The shell :func:`grid_disk` composes, at its outer distance; the two
+    are checked against the domain alike, so a ring whose disk would reach
+    the border is refused too.
+
     Args:
-        index: Compositional index string.
+        index: Atomic index string.
         k_distance: Ring radius in grid steps.
         metric: Lattice metric to expand under.
-        dedupe: Drop cells shared between rings of different origins.
-        flatten: Return one flat list instead of one list per origin.
+        dedupe: Accepted for the callers of earlier versions and without
+            effect.
+        flatten: Accepted for the same callers and without effect.
 
     Returns:
-        A cell list for a single origin, or a positionally aligned list of
-        lists. A ring of radius zero is the origin alone.
+        The cells, sorted. A ring of radius zero is the origin alone,
+        spelled as it was given.
 
     Raises:
+        NonAtomicIndexError: If the index separates several cells with a
+            comma. The comma is looked for before anything else is read.
+        InvalidIndexError: If the index is not a string, or is malformed.
+        ResolutionError: If the index is a whole quadrant.
+        NonExistentCellError: If the index names no cell.
+        DomainError: If the origin lies in a resolution-1 cell that absorbs
+            the domain border at the end of its row, or in the polar row,
+            or in a descendant of either, whatever ``k_distance`` is; or if
+            any step of the disk lands in one of those cells or past the
+            last column of a row.
         ValueError: If ``k_distance`` is negative or ``metric`` is unknown.
-        DomainError: If the ring reaches the geometric exception set.
-        NonExistentCellError: If any cell of the index names no cell.
-            The predicate is the arbiter and the contract ends there:
-            a spelling it denies is refused rather than answered for
-            the cell it would otherwise fold onto.
+            The index is judged first.
     """
-    require_existing_cells(index)
-    atoms = _atoms(index)
-    per_origin = [sorted(_expand(atom, k_distance, metric)[-1]) for atom in atoms]
-    return _shape_result(per_origin, dedupe, flatten, len(atoms) == 1)
+    return _lattice.shells(index, k_distance, metric)[-1]
 
 
 def _lattice_descent(cell: str) -> tuple[int, int, bool]:
@@ -1448,10 +1424,13 @@ def are_neighbor_cells(origin: str, destination: str) -> bool:
     which is what separates this relation from the Chebyshev disk, where
     meeting at a vertex is enough.
 
-    Asked from both sides, because a cell in the geometric exception set can
-    name a neighbour that cannot name it back with a single step: a trapezoid
-    has up to three cells along one edge and only one of them is *the* step.
-    Adjacency itself is symmetric, so answering from either side is enough.
+    On the ordinary grid the edges are the integer frame's, which is the
+    exact contact between the cells; along the domain border they are the
+    measured contact sets. Asked from both sides, because a cell in the
+    geometric exception set can name a neighbour that cannot name it back
+    with a single step: a trapezoid has up to three cells along one edge
+    and only one of them is *the* step. Adjacency itself is symmetric, so
+    answering from either side is enough.
 
     Args:
         origin: Atomic index of the first cell.
@@ -1474,9 +1453,7 @@ def are_neighbor_cells(origin: str, destination: str) -> bool:
             f"{origin!r} and {destination!r} sit at different resolutions; "
             "adjacency is defined between cells of one resolution"
         )
-    return destination in _edge_neighbors(origin) or origin in _edge_neighbors(
-        destination
-    )
+    return destination in _edge_cells(origin) or origin in _edge_cells(destination)
 
 
 # --------------------------------------------------------------------------
@@ -1560,7 +1537,12 @@ def cell_to_edges(cell: str) -> list[str] | list[list[str]]:
     outside the geometric exception set. The paper's count of three for a
     prime-meridian triangle is wrong on both halves: the triangle has three
     sides but four edge neighbours, because its base is divided between the
-    two quadrants.
+    two quadrants -- three at the equator, where the base is shared whole
+    with the southern triangle.
+
+    On the ordinary grid the edges come from the integer frame of
+    :func:`grid_ring`, which is the exact contact between the cells; along
+    the domain border, from the measured contact sets.
 
     Args:
         cell: Compositional index string.
@@ -1579,7 +1561,7 @@ def cell_to_edges(cell: str) -> list[str] | list[list[str]]:
     """
     require_existing_cells(cell)
     per_cell = [
-        [f"{atom}{EDGE_SEPARATOR}{neighbour}" for neighbour in _edge_neighbors(atom)]
+        [f"{atom}{EDGE_SEPARATOR}{neighbour}" for neighbour in _edge_cells(atom)]
         for atom in _atoms(cell)
     ]
     return per_cell[0] if len(per_cell) == 1 else per_cell

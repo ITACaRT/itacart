@@ -121,8 +121,54 @@ count as one, so the unit disk is a filled rhombus of nine cells. Under
  len(topology.grid_disk(cell, 1, metric="manhattan")))
 ```
 
-Near a boundary the counts fall below these figures, because some of the shell
-names no cell. Do not compute a disk's size from `k` — ask for the disk.
+The prime meridian keeps the counts. A meridian triangle has four edge
+neighbours — its two sides and the two halves of its base — and four vertex
+neighbours, among them the triangles beyond its apex and below the middle of
+its base, which it touches at a single point each. The two triangles that meet
+at the equator are the exception: their shared base is one edge with one cell
+beyond it, and the middle of it is no vertex of any other cell, so their unit
+disks hold seven and four:
+
+```{code-cell} python
+for c in ("NE(0000/0300)", "NE(0000/0000)"):
+    print(c, len(topology.grid_disk(c, 1)), len(topology.grid_disk(c, 1, "manhattan")))
+```
+
+Do not compute a disk's size from `k` — ask for the disk.
+
+## Integer arithmetic, and where it stops
+
+`get_neighbor`, `grid_disk` and `grid_ring` read the index into whole numbers,
+take the steps on the lattice and write the cells back as indices. Nothing on
+the way builds a cell's outline or compares a floating-point number, so the
+answer is the same on every machine, and fast: a unit disk at resolution 13
+costs a few tens of microseconds.
+
+The arithmetic describes the ordinary grid, and the three functions stop where
+it stops. At the end of every row a cell absorbs the domain border — a
+trapezoid can face three cells along one side — and the polar row holds the
+caps. A cell of either kind, or of their descent, is refused, and so is a step
+into one or past the last column of a row:
+
+```{code-cell} python
+from itacart.exceptions import DomainError
+trapezoid = "NE(1784/0300)"        # the last column of row 300
+try:
+    topology.grid_disk(trapezoid, 1)
+except DomainError as exc:
+    print(exc)
+```
+
+The edge relations still answer there, from the measured contact between the
+cells:
+
+```{code-cell} python
+len(topology.cell_to_edges(trapezoid)), topology.are_neighbor_cells(trapezoid, "NE(1783/0300)")
+```
+
+The three functions also take one cell at a time. An index holding several —
+any index with a comma in it — is refused with `NonAtomicIndexError` before
+anything else is read; decompose it and ask cell by cell.
 
 ## Edges as first-class objects
 

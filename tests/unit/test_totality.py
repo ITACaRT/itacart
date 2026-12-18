@@ -210,19 +210,19 @@ def test_the_census_reaches_the_whole_surface() -> None:
     for name in itacart.__all__:
         for tag in _classify(name):
             tally[tag] = tally.get(tag, 0) + 1
-    assert len(itacart.__all__) == 173, "surface changed; update the counts below"
+    assert len(itacart.__all__) == 174, "surface changed; update the counts below"
     assert "stub" not in tally
     assert tally["type"] == 20
     assert tally["no-arguments"] == 4
     # Equality, not a floor. A floor lets the pin rot in both directions:
     # a consumer that quietly leaves the census still clears it, and so
-    # does one that arrives without anyone deciding it belongs. Sixty-three
-    # is the count of public names; the sweep below runs over sixty-four,
+    # does one that arrives without anyone deciding it belongs. Sixty-four
+    # is the count of public names; the sweep below runs over sixty-five,
     # because the facade method the census reaches is not itself a name in
     # ``__all__``. Both are pinned, so a consumer leaving
     # either set fails here.
-    assert tally["consumer"] == 63
-    assert len(_consumers()) == 64
+    assert tally["consumer"] == 64
+    assert len(_consumers()) == 65
     assert tally["producer"] == len(PRODUCER_NAMES)
 
 

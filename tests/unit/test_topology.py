@@ -9,7 +9,7 @@ error already got right.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from shapely.affinity import translate
@@ -74,6 +74,36 @@ def last_column(quadrant: str, row: int) -> int:
 
 
 INTERIOR = "NE(0500/0300)"
+
+#: Words every refusal of the integer neighbourhood carries.
+INTEGER_DOMAIN = "answered in integers on the ordinary grid"
+
+
+def measured_step(cell: str, direction: str) -> str | None:
+    """The step the measured relations take, which ``get_neighbor`` took before.
+
+    The public selector answers in integers on the ordinary grid and refuses
+    the cells along the domain border. The route it replaced -- lexical,
+    checked against the rings where a step changes frame, measured inside
+    the exception set -- still feeds the edge relations,
+    :func:`itacart.are_neighbor_cells` and :func:`itacart.cell_to_edges`,
+    and the tests that use this keep pinning what it finds at the border.
+    """
+    lattice = topology._lattice_direction(cell[:2], cast(Any, direction))
+    return topology._neighbor_of_atom(cell, lattice)
+
+
+def measured_disk(cell: str, k_distance: int, metric: str) -> set[str]:
+    """Breadth first over the measured contact sets, as the disk once was."""
+    seen, frontier = {cell}, {cell}
+    for _ in range(k_distance):
+        frontier = {
+            other
+            for each in frontier
+            for other in topology._touching(each, cast(Any, metric))
+        } - seen
+        seen |= frontier
+    return seen
 
 
 # --------------------------------------------------------------------------
@@ -270,20 +300,31 @@ def test_crossing_the_equator_keeps_the_column(
 def test_the_polar_cell_is_reached_from_either_quadrant(
     quadrant: str, compass: str
 ) -> None:
-    """One polar cell per hemisphere, in the eastern quadrant, spanning 360."""
+    """One polar cell per hemisphere, in the eastern quadrant, spanning 360.
+
+    Reached by the measured relation. The public step refuses: the origin
+    is the last column of row 999, which absorbs the border, and the cell
+    it would reach is in the polar row.
+    """
     origin = f"{quadrant}(0001/0999)"
     expected = f"{quadrant[0]}E(0000/1000)"
-    assert topology.get_neighbor(origin, compass) == expected
+    assert measured_step(origin, compass) == expected
     assert share_an_edge(origin, expected)
+    with pytest.raises(DomainError, match=INTEGER_DOMAIN):
+        topology.get_neighbor(origin, compass)
 
 
 def test_the_antemeridian_seam_outside_an_extension_zone() -> None:
+    """The two trapezoids of a row meet at the seam: measured, not stepped."""
     row = 300
     east = f"NE({last_column('NE', row):04d}/{row:04d})"
     west = f"NW({last_column('NW', row):04d}/{row:04d})"
-    assert topology.get_neighbor(east, "E") == west
-    assert topology.get_neighbor(west, "W") == east
+    assert measured_step(east, "E") == west
+    assert measured_step(west, "W") == east
     assert share_an_edge(east, west)
+    for cell, compass in ((east, "E"), (west, "W")):
+        with pytest.raises(DomainError, match="absorbs the domain border"):
+            topology.get_neighbor(cell, compass)
 
 
 def test_the_antemeridian_seam_inside_an_extension_zone() -> None:
@@ -292,9 +333,12 @@ def test_the_antemeridian_seam_inside_an_extension_zone() -> None:
     east = f"NE({last_column('NE', row):04d}/{row:04d})"
     west = f"NW({last_column('NW', row):04d}/{row:04d})"
     assert (east, west) == ("NE(0933/0709)", "NW(0830/0709)")
-    assert topology.get_neighbor(east, "E") == west
-    assert topology.get_neighbor(west, "W") == east
+    assert measured_step(east, "E") == west
+    assert measured_step(west, "W") == east
     assert share_an_edge(east, west)
+    for cell, compass in ((east, "E"), (west, "W")):
+        with pytest.raises(DomainError, match="absorbs the domain border"):
+            topology.get_neighbor(cell, compass)
 
 
 # --------------------------------------------------------------------------
@@ -307,30 +351,35 @@ def test_zone_limit_rows_are_the_four_rows_of_each_zone_boundary() -> None:
     assert topology.ZONE_LIMIT_ROWS == expected
 
 
-def test_poleward_overflow_is_resolved_rather_than_refused() -> None:
+def test_the_measured_route_resolves_a_poleward_overflow() -> None:
     """The row above is shorter, so the lexical target names no cell.
 
     The neighbour is real and sits two columns west, not one, and the offset
-    does not follow from the two row limits. The module measures it instead of
-    guessing, and instead of refusing as it did while the fallback was
-    missing.
+    does not follow from the two row limits. The measured route measures it
+    instead of guessing. The public step refuses the trapezoid it starts
+    from, which is where the integer frame stops describing the grid.
     """
     cell = f"NE({last_column('NE', 300):04d}/0300)"
-    neighbour = topology.get_neighbor(cell, "N")
+    neighbour = measured_step(cell, "N")
     assert neighbour == "NE(1782/0301)"
     assert share_an_edge(cell, neighbour)
+    with pytest.raises(DomainError, match="absorbs the domain border"):
+        topology.get_neighbor(cell, "N")
 
 
 def test_a_zone_latitude_limit_sends_the_step_into_the_other_quadrant() -> None:
     """Where a zone starts, one quadrant is extended and its mirror truncated.
 
     The cell poleward of this one is therefore not in its own quadrant at all,
-    which no lexical rule can name, and which neither of the two outcomes a
-    lexical step can give would have produced.
+    which no lexical rule can name. The measured route finds it; the public
+    step refuses, because the target column is past the last column of the
+    row above in its own quadrant.
     """
-    neighbour = topology.get_neighbor("NW(0883/0708)", "N")
+    neighbour = measured_step("NW(0883/0708)", "N")
     assert neighbour == "NE(0884/0709)"
     assert share_an_edge("NW(0883/0708)", neighbour)
+    with pytest.raises(DomainError, match="past the last column of row 709 of NW"):
+        topology.get_neighbor("NW(0883/0708)", "N")
 
 
 # --------------------------------------------------------------------------
@@ -338,9 +387,14 @@ def test_a_zone_latitude_limit_sends_the_step_into_the_other_quadrant() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_a_composite_index_returns_one_answer_per_cell() -> None:
+def test_a_composite_index_is_refused_and_each_cell_answers() -> None:
+    """The comma is refused before anything else is read; one cell at a time."""
     composite = "NE(0500/0300,0501/0300)"
-    assert topology.get_neighbor(composite, "E") == [
+    with pytest.raises(NonAtomicIndexError):
+        topology.get_neighbor(composite, "E")
+    assert [
+        topology.get_neighbor(cell, "E") for cell in itacart.decompose(composite)
+    ] == [
         "NE(0501/0300)",
         "NE(0502/0300)",
     ]
@@ -528,13 +582,19 @@ def test_a_triangular_parent_falls_through_to_measurement() -> None:
 
 
 def test_an_absorbing_parent_falls_through_to_measurement() -> None:
-    """A trapezoid keeps only the codes its clipped area still reaches."""
+    """A trapezoid keeps only the codes its clipped area still reaches.
+
+    Measured by the route the edge relations take. The public step refuses
+    every descendant of a cell that absorbs the border.
+    """
     row = ZONE_ROWS["CHUKOTKA"][0]
     trapezoid = f"NE({last_column('NE', row):04d}/{row:04d})"
     origin = child(trapezoid, "1")
-    neighbour = topology.get_neighbor(origin, "E")
+    neighbour = measured_step(origin, "E")
     assert isinstance(neighbour, str)
     assert share_an_edge(origin, neighbour)
+    with pytest.raises(DomainError, match="absorbs the domain border"):
+        topology.get_neighbor(origin, "E")
 
 
 def test_a_quadrant_has_no_neighbour() -> None:
@@ -595,7 +655,7 @@ def test_adjacency_is_answered_from_both_sides() -> None:
     """A trapezoid names one of its three neighbours on a side; they name it."""
     row = 300
     trapezoid = f"NE({last_column('NE', row):04d}/{row:04d})"
-    below = topology.get_neighbor(trapezoid, "S")
+    below = measured_step(trapezoid, "S")
     assert isinstance(below, str)
     assert topology.are_neighbor_cells(below, trapezoid)
     assert topology.are_neighbor_cells(trapezoid, below)
@@ -643,28 +703,35 @@ def test_an_unknown_metric_is_refused() -> None:
         topology.grid_disk(INTERIOR, 1, "euclidean")  # type: ignore[arg-type]
 
 
-def test_several_origins_give_one_list_each() -> None:
+def test_several_origins_are_refused_and_each_has_its_disk() -> None:
     composite = "NE(0500/0300,0800/0400)"
-    result = topology.grid_disk(composite, 1)
-    assert isinstance(result, list) and len(result) == 2
-    assert all(len(group) == 9 for group in result)
+    with pytest.raises(NonAtomicIndexError):
+        topology.grid_disk(composite, 1)
+    with pytest.raises(NonAtomicIndexError):
+        topology.grid_ring(composite, 1)
+    assert all(
+        len(topology.grid_disk(cell, 1)) == 9 for cell in itacart.decompose(composite)
+    )
 
 
-def test_flatten_merges_the_lists() -> None:
-    composite = "NE(0500/0300,0501/0300)"
-    flat = topology.grid_disk(composite, 1, flatten=True)
-    assert isinstance(flat[0], str)
+def test_flatten_is_accepted_without_effect() -> None:
+    """Kept in the signature for earlier callers; one cell has one list."""
+    flat = topology.grid_disk(INTERIOR, 1, flatten=True)
+    assert flat == topology.grid_disk(INTERIOR, 1)
     assert flat == sorted(set(flat))
+    assert topology.grid_ring(INTERIOR, 1, flatten=True) == topology.grid_ring(
+        INTERIOR, 1
+    )
 
 
-def test_dedupe_drops_the_overlap() -> None:
-    """Two adjacent origins share cells; dedupe keeps only what is unique."""
-    composite = "NE(0500/0300,0501/0300)"
-    kept = topology.grid_disk(composite, 1, dedupe=True)
-    plain = topology.grid_disk(composite, 1)
-    assert isinstance(kept, list) and isinstance(plain, list)
-    assert all(len(k) < len(p) for k, p in zip(kept, plain))
-    assert set(kept[0]).isdisjoint(kept[1])
+def test_dedupe_is_accepted_without_effect() -> None:
+    """Kept in the signature for earlier callers; one disk shares with none."""
+    assert topology.grid_disk(INTERIOR, 1, dedupe=True) == topology.grid_disk(
+        INTERIOR, 1
+    )
+    assert topology.grid_ring(INTERIOR, 2, dedupe=True) == topology.grid_ring(
+        INTERIOR, 2
+    )
 
 
 # --------------------------------------------------------------------------
@@ -1028,9 +1095,11 @@ def test_the_neighbour_set_never_holds_a_cell_that_is_not_touched() -> None:
     covered = sum(shared_edge_length(cell, other) for other in neighbours)
     assert abs(perimeter - covered) < 1e-9
 
-    assert topology.get_neighbor(cell, "N") == trapezoid
-    assert cell in topology.grid_disk(trapezoid, 1, "manhattan")
-    assert trapezoid in topology.grid_disk(cell, 1, "manhattan")
+    assert measured_step(cell, "N") == trapezoid
+    assert cell in measured_disk(trapezoid, 1, "manhattan")
+    assert trapezoid in measured_disk(cell, 1, "manhattan")
+    with pytest.raises(DomainError, match="past the last column of row 708"):
+        topology.get_neighbor(cell, "N")
 
 
 @pytest.mark.slow
@@ -1067,8 +1136,8 @@ def test_unit_disk_membership_is_symmetric_across_the_border_families() -> None:
         asymmetric = [
             (cell, other)
             for cell in border
-            for other in topology.grid_disk(cell, 1, metric)
-            if cell not in topology.grid_disk(other, 1, metric)
+            for other in measured_disk(cell, 1, metric)
+            if cell not in measured_disk(other, 1, metric)
         ]
         assert asymmetric == []
 
@@ -1082,9 +1151,12 @@ def test_a_child_inherits_a_missing_parent_neighbour() -> None:
     not, which is what makes this a property of the step rather than of the
     cell.
     """
-    assert topology.get_neighbor("NE(2002/0001)", "SE") is None
-    assert topology.get_neighbor("NE(2002/0001(2))", "SE") is None
-    assert topology.get_neighbor("NE(2002/0001(4))", "SE") == "NE(2003/0001(1))"
+    assert measured_step("NE(2002/0001)", "SE") is None
+    assert measured_step("NE(2002/0001(2))", "SE") is None
+    assert measured_step("NE(2002/0001(4))", "SE") == "NE(2003/0001(1))"
+    for cell in ("NE(2002/0001)", "NE(2002/0001(2))", "NE(2002/0001(4))"):
+        with pytest.raises(DomainError, match=INTEGER_DOMAIN):
+            topology.get_neighbor(cell, "SE")
 
 
 def test_classify_answers_none_for_cells_that_do_not_touch() -> None:
@@ -1160,7 +1232,7 @@ def test_the_poleward_step_composes_while_it_stays_inside_the_row_above() -> Non
     def walk(start: str) -> tuple[str, int, list[int], list[int]]:
         cell, departures, crossings = start, [], []
         for step in range(1000):
-            following = topology.get_neighbor(cell, "N")
+            following = measured_step(cell, "N")
             if following is None:
                 return cell, step, departures, crossings
             quadrant, column, row = parts(cell)
@@ -1185,6 +1257,20 @@ def test_the_poleward_step_composes_while_it_stays_inside_the_row_above() -> Non
     first = "NE(0723/0777)"
     quadrant, column, row = parts(first)
     assert last_column(quadrant, row + 1) < column - 1
+
+    # The public step walks the same column in integers and is refused at
+    # the first step whose target is the last column of the row above or
+    # past it: where the arithmetic stops describing the grid, it stops.
+    stop = next(s for s in range(1, 1000) if 1500 - s >= last_column("NE", s))
+    cell = "NE(1500/0000)"
+    for step in range(1, stop):
+        following = topology.get_neighbor(cell, "N")
+        assert following is not None and parts(following) == ("NE", 1500 - step, step)
+        cell = following
+    with pytest.raises(DomainError, match=INTEGER_DOMAIN):
+        topology.get_neighbor(cell, "N")
+    assert stop == departures[0] == 778
+    assert topology.get_neighbor("NE(0001/0499)", "N") == "NE(0000/0500)"
 
 
 @pytest.mark.slow
@@ -1247,8 +1333,8 @@ def test_a_directed_step_is_not_an_involution_where_rows_change_length() -> None
     crossing, inside = 0, 0
     for cell in cells:
         for direction, back in opposite.items():
-            neighbour = topology.get_neighbor(cell, direction)
-            if neighbour is None or topology.get_neighbor(neighbour, back) == cell:
+            neighbour = measured_step(cell, direction)
+            if neighbour is None or measured_step(neighbour, back) == cell:
                 continue
             if neighbour[:2] != cell[:2]:
                 crossing += 1
@@ -1265,48 +1351,54 @@ def test_a_directed_step_is_not_an_involution_where_rows_change_length() -> None
     assert topology.get_neighbor("NW(0001/0708)", "E") == "NE(0000/0708)"
     assert topology.are_neighbor_cells("NE(0000/0708)", "NW(0001/0708)")
 
-    # Still not reciprocal, and this is the mechanism that remains.
-    assert topology.get_neighbor("NE(0932/0709)", "N") == "NE(0930/0710)"
-    assert topology.get_neighbor("NE(0930/0710)", "S") == "NE(0931/0709)"
+    # Still not reciprocal on the measured route, and this is the mechanism
+    # that remains there. The public step refuses the same move: the target
+    # column is past the last column of the row above.
+    assert measured_step("NE(0932/0709)", "N") == "NE(0930/0710)"
+    assert measured_step("NE(0930/0710)", "S") == "NE(0931/0709)"
     assert topology.are_neighbor_cells("NE(0932/0709)", "NE(0930/0710)")
+    with pytest.raises(DomainError, match="past the last column of row 710"):
+        topology.get_neighbor("NE(0932/0709)", "N")
 
 
-def test_the_index_route_stays_lexical_and_the_exception_set_does_not() -> None:
-    """Lexical derivation, with its scope stated instead of implied.
+def test_the_public_step_consults_no_geometry_and_the_measured_route_does() -> None:
+    """The public selector is arithmetic everywhere; the route it replaced is not.
 
-    The derivation consults nothing, anywhere: ``_lexical_target`` answers with
-    every geometric function and both existence predicates replaced by raisers.
-
-    Resolving a neighbour is a weaker claim, and the weakness is exactly the
-    exception set. Outside it the step is arithmetic plus a validity question,
-    so it survives with the rings unavailable. Inside it the neighbour is
-    measured, so it does not, and saying otherwise would make the claim
-    vacuous rather than true.
+    With every ring replaced by a raiser, ``get_neighbor`` still answers in
+    the interior and on the meridian triangle, and refuses the border
+    families with its own exception rather than by reaching a ring. The
+    measured route, which the edge relations still take, does reach the
+    rings inside the exception set: that is what proves the door is a door.
     """
 
     def refuse(*args: object, **kwargs: object) -> object:
         raise AssertionError("consulted geometry")
 
-    lexical = ("NE(0500/0300)", "NE(0001/0300)", "NE(0500/0300(1(A1)))")
+    answered = (
+        "NE(0500/0300)",
+        "NE(0001/0300)",
+        "NE(0500/0300(1(A1)))",
+        "NE(0000/0300)",
+    )
+    refused = ("NE(1784/0300)", "NE(0000/1000)", "NW(0883/0708)")
     measured = ("NE(0000/0300)", "NE(1784/0300)", "NE(0000/1000)", "NW(0883/0708)")
 
     # The door is the name the interior actually walks through, and it is
     # the private twin: the public entry point carries the existence guard
-    # and the interior deliberately does not go through it. Arming the
-    # public name would arm something this path never opens, which is the
-    # failure the armed-door rule exists to catch -- a guarantee that
-    # shrinks in silence while the test stays green. The measured family
-    # below is what proves the door is a door.
+    # and the interior deliberately does not go through it.
     saved = itacart.cells._cell_to_boundary
     try:
         topology._contacts.cache_clear()
         itacart.cells._cell_to_boundary = refuse  # type: ignore[assignment]
         topology._cell_to_boundary = refuse  # type: ignore[assignment]
-        for cell in lexical:
+        for cell in answered:
             assert isinstance(topology.get_neighbor(cell, "E"), str)
+        for cell in refused:
+            with pytest.raises(DomainError, match=INTEGER_DOMAIN):
+                topology.get_neighbor(cell, "N")
         for cell in measured:
             with pytest.raises(AssertionError, match="consulted geometry"):
-                topology.get_neighbor(cell, "E")
+                measured_step(cell, "E")
     finally:
         itacart.cells._cell_to_boundary = saved  # type: ignore[assignment]
         topology._cell_to_boundary = saved  # type: ignore[assignment]

@@ -116,15 +116,16 @@ SE(1400/0374(3(C2(3))))              one cell
 ...4(C1,C2)                          two siblings under one parent
 ```
 
-Parentheses descend a level; commas separate siblings. Every function accepts
-this form. Functions returning one value per cell return a list aligned with
-`decompose()` order:
+Parentheses descend a level; commas separate siblings. Almost every function
+accepts this form, and those returning one value per cell return a list
+aligned with `decompose()` order. The neighbourhood functions take one cell
+and refuse a composite index:
 
 ```python
 region = "NE(0001/0002(1(A1,A2,A3)))"
 itacart.count_cells(region)          # 3
 itacart.get_parent(region)           # 3 entries, positionally aligned
-itacart.grid_disk(region)            # 3 lists, one per input cell
+[itacart.grid_disk(c) for c in itacart.decompose(region)]   # one cell at a time
 ```
 
 Functions that answer one value per cell collapse that alignment for a single

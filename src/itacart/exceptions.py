@@ -61,9 +61,13 @@ class InvalidRefinementCodeError(InvalidIndexError):
 class NonAtomicIndexError(ITACaRTError):
     """Operation requires a single terminal cell but the index holds several.
 
-    Raised only by the few operations with no meaningful vectorised
-    semantics. Most of the public API accepts compositional indices and
-    returns positionally aligned results instead.
+    Raised by the few operations that take one cell: those with no
+    meaningful vectorised semantics, such as ``grid_distance`` and
+    ``are_neighbor_cells``, and, since 1.3.0, ``get_neighbor``,
+    ``grid_disk``, ``grid_ring`` and ``get_parent_atom_cell``, which look
+    for a sibling separator before they read anything else. Most of the
+    public API accepts compositional indices and returns positionally
+    aligned results instead.
     """
 
 

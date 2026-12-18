@@ -128,7 +128,7 @@ def test_the_declared_contract_of_constants_is_what_the_package_re_exports() -> 
     }
     assert set(constants.__all__) == imported
     assert set(constants.__all__) <= set(itacart.__all__)
-    assert len(itacart.__all__) == 173
+    assert len(itacart.__all__) == 174
 
 
 # --------------------------------------------------------------------------

@@ -25,7 +25,7 @@ aligned with :func:`itacart.index.decompose` order.
 
 from __future__ import annotations
 
-__version__ = "1.2.2"
+__version__ = "1.3.0"
 __paper_doi__ = "10.14393/rbcv77n0a-79281"
 
 # -- Constants --------------------------------------------------------------
@@ -123,6 +123,7 @@ from .hierarchy import (
     get_children,
     get_descendants,
     get_parent,
+    get_parent_atom_cell,
     is_ancestor,
     uncompact_cells,
 )
@@ -413,6 +414,7 @@ __all__ = [
     "cell_max_uncertainty",
     # hierarchy
     "get_parent",
+    "get_parent_atom_cell",
     "get_children",
     "get_ancestors",
     "get_descendants",

@@ -386,8 +386,10 @@ def test_the_armed_doors_are_doors(monkeypatch: pytest.MonkeyPatch) -> None:
             importlib.import_module(module_name), label
         ), f"{module_name}.{label} is armed but absent"
     _arm(GEOMETRY_DOORS, monkeypatch)
+    # A trapezoid's edges are measured, so the edge relation walks through
+    # the doors there; in the interior it reads the integer frame instead.
     with pytest.raises(AssertionError, match="the distance reached"):
-        itacart.are_neighbor_cells("NE(0500/0300)", "NE(0501/0300)")
+        itacart.are_neighbor_cells("NE(1784/0300)", "NE(1783/0300)")
 
 
 # --------------------------------------------------------------------------
@@ -456,16 +458,19 @@ def test_a_trapezoid_is_refused_at_the_entrance(row: int, metric: str) -> None:
 
 
 def test_the_refusal_is_a_limit_of_the_measure_and_not_of_the_adjacency() -> None:
-    """The disk still answers where the distance declines to.
+    """The adjacency still answers where the distance declines to.
 
     Written the same way as the refusal it replaces: a measure that stops
     where the lattice stops is not a tessellation that stops there. The
-    contact sets carry the trapezoid and ``grid_disk`` reads them.
+    contact sets carry the trapezoid and ``are_neighbor_cells`` reads them.
+    The integer neighbourhood stops where the distance does, and says so.
     """
     trapezoid = f"NE({topology._last_column('NE', 600):04d}/0600)"
-    disk = itacart.grid_disk(trapezoid, 1, dedupe=True, flatten=True)
-    assert len(set(disk)) > 1
-    assert any(itacart.are_neighbor_cells(trapezoid, cell) for cell in disk)
+    touching = topology._edge_neighbors(trapezoid)
+    assert len(touching) > 1
+    assert all(itacart.are_neighbor_cells(trapezoid, cell) for cell in touching)
+    with pytest.raises(DomainError, match="absorbs the domain border"):
+        itacart.grid_disk(trapezoid, 1)
 
 
 #: Pairs the trapezoid refusal does not see -- ordinary parallelograms two

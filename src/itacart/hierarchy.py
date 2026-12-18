@@ -139,6 +139,8 @@ from .exceptions import (
 from .index import (
     BASE_CELL_RESOLUTION,
     QUADRANT_RESOLUTION,
+    _atomic_components,
+    _require_one_cell,
     compose,
     decompose,
     join_components,
@@ -150,6 +152,7 @@ if TYPE_CHECKING:  # pragma: no cover - import cycle guard for annotations
 
 __all__ = [
     "get_parent",
+    "get_parent_atom_cell",
     "get_children",
     "get_ancestors",
     "get_descendants",
@@ -304,6 +307,53 @@ def get_parent(index: str, target_res: int | None = None) -> str | list[str]:
             )
         values.append(join_components(components[: wanted + 1]))
     return _scalar_or_list(index, values)
+
+
+def get_parent_atom_cell(index: str, target_res: int | None = None) -> str:
+    """The parent of one cell, read off its spelling.
+
+    :func:`get_parent` for an atomic index, with the same answer for every
+    one: a lexical truncation, whose prefix need not name a cell, without
+    the whitespace the parser ignores and otherwise spelled as given. What
+    it leaves out is the composition. :func:`get_parent` decomposes the
+    index into its cells and parses each into a tree, which at resolution
+    13 is most of what it spends; this reads the one cell with a single
+    pattern match, and answers in a fraction of the time.
+
+    Args:
+        index: Atomic index string.
+        target_res: Resolution to ascend to. Defaults to one level up.
+
+    Returns:
+        The ancestor prefix.
+
+    Raises:
+        NonAtomicIndexError: If the index separates several cells with a
+            comma. The comma is looked for before anything else is read.
+        InvalidIndexError: If the index is not a string, or is malformed.
+        MinResolutionError: If ``target_res`` is above resolution 0, or
+            the index is a whole quadrant and no target is given.
+        ResolutionError: If ``target_res`` is finer than the input.
+    """
+    text = _require_one_cell(index)
+    if target_res is not None and target_res < MIN_RESOLUTION:
+        raise MinResolutionError(
+            f"resolution {target_res} is above the quadrant level {MIN_RESOLUTION}"
+        )
+    components = _atomic_components(text)
+    current = len(components) - 1
+    wanted = current - 1 if target_res is None else target_res
+    if wanted < MIN_RESOLUTION:
+        raise MinResolutionError(
+            f"{join_components(components)!r} is at resolution {current} "
+            "and has no coarser prefix"
+        )
+    if wanted > current:
+        raise ResolutionError(
+            f"resolution {wanted} is finer than {join_components(components)!r} "
+            f"at resolution {current}"
+        )
+    return join_components(components[: wanted + 1])
 
 
 def get_ancestors(index: str) -> list[str] | list[list[str]]:

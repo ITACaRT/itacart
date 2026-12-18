@@ -33,6 +33,7 @@ from _pytest.outcomes import Failed
 from shapely.geometry import Point, Polygon, box, mapping
 
 import itacart
+from itacart import topology
 from itacart.exceptions import (
     ITACaRTError,
     MinResolutionError,
@@ -92,6 +93,7 @@ LEXICAL_EXEMPTION = (
     "decompose",
     "get_ancestors",
     "get_parent",
+    "get_parent_atom_cell",
     "get_resolution",
     "is_ancestor",
     "is_atomic",
@@ -226,7 +228,7 @@ def test_the_census_puts_every_public_name_in_exactly_one_bucket() -> None:
     """No name escapes in silence, and the buckets partition the surface."""
     buckets = [classify(name) for name in itacart.__all__]
     assert all(buckets), "a public name fell out of the census"
-    assert len(itacart.__all__) == 173, "surface changed; update the counts below"
+    assert len(itacart.__all__) == 174, "surface changed; update the counts below"
 
     tally = {label: buckets.count(label) for label in set(buckets)}
     assert sum(tally.values()) == len(itacart.__all__)
@@ -236,7 +238,7 @@ def test_the_census_puts_every_public_name_in_exactly_one_bucket() -> None:
         "no-arguments": 4,
         "other-signature": 64,
         "fourth-form": 7,
-        "lexical": 19,
+        "lexical": 20,
         "refuses-as-syntax": 3,
         "requires-existence": 42,
     }
@@ -467,8 +469,14 @@ def _built(encoder: Callable[..., bytes], *arguments: Any, **options: Any) -> by
 
 
 def _neighbour(cell: str) -> str:
-    """A cell sharing an edge with ``cell``, for the names that take a pair."""
-    return next(iter(itacart.grid_ring(cell, 1, "manhattan", flatten=True)))
+    """A cell sharing an edge with ``cell``, for the names that take a pair.
+
+    Read off the measured edge set, which the pair functions themselves
+    consult and which reaches the cells along the domain border. The
+    integer neighbourhood refuses those cells, and a refusal raised here
+    would be booked against the name the pair is handed to.
+    """
+    return topology._edge_neighbors(cell)[0]
 
 
 def _tree(cell: str) -> bytes:
@@ -649,6 +657,15 @@ TAKES_NO_CELL = frozenset(
 #: because no lattice holds their centres.
 ABSORBING = frozenset(cell for cell in VALID if itacart.absorbs_border(cell))
 
+#: The triangle under each polar cap. Its two sides are the cells of the
+#: last column of row 999, which absorb the domain border, so every step
+#: east or west of it, and every disk around it, reaches that column.
+UNDER_THE_CAPS = frozenset({"NE(0000/0999)", "SE(0000/0999)"})
+
+#: Words every refusal of the integer neighbourhood carries, whether the
+#: origin is in the border families or a step reaches them.
+INTEGER_DOMAIN = "answered in integers on the ordinary grid"
+
 #: The refusals of a cell that exists, each with the exception it raises
 #: and words its message must carry. Asserted by equality, so a name that
 #: starts refusing a cell fails here, and so does one that stops.
@@ -657,7 +674,9 @@ ABSORBING = frozenset(cell for cell in VALID if itacart.absorbs_border(cell))
 #: them in this version, and by compactness, because a cap's ring visits
 #: the same point twice and encloses an area that is not the cap's. Every
 #: trapezoid is refused as an end of a grid distance, because the lattice
-#: step is not defined at a clipped cell.
+#: step is not defined at a clipped cell. The integer neighbourhood refuses
+#: every cell that absorbs the border, the caps included, and the two
+#: triangles whose sides are such cells.
 DECLARED_REFUSALS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
     ("compactness", "GeometryError"): ("not a simple closed curve", POLAR_CAPS),
     ("count_cells_in_rings", "DomainError"): ("the ordinary grid only", ABSORBING),
@@ -668,6 +687,9 @@ DECLARED_REFUSALS: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
     ("encode_geometry", "GeometryError"): ("does not serialize", POLAR_CAPS),
     ("encode_node", "InvalidIndexError"): ("does not serialize", POLAR_CAPS),
     ("encode_tree", "InvalidIndexError"): ("does not serialize", POLAR_CAPS),
+    ("get_neighbor", "DomainError"): (INTEGER_DOMAIN, ABSORBING | UNDER_THE_CAPS),
+    ("grid_disk", "DomainError"): (INTEGER_DOMAIN, ABSORBING | UNDER_THE_CAPS),
+    ("grid_ring", "DomainError"): (INTEGER_DOMAIN, ABSORBING | UNDER_THE_CAPS),
     ("grid_distance", "DomainError"): (
         "is a trapezoid",
         frozenset(cell for cell in VALID if itacart.cell_shape(cell) == "trapezoid"),
@@ -771,7 +793,7 @@ def test_every_name_that_takes_a_cell_is_reached() -> None:
     assert not in_table & TAKES_NO_CELL
     assert set(CELL_CALLS) <= set(itacart.__all__)
     assert BLOB_READERS <= set(CELL_CALLS)
-    assert len(_takes_a_cell()) == 41 + 19 + 3 + 5 + 15 + 4 + 7 + 7 + 2
+    assert len(_takes_a_cell()) == 41 + 20 + 3 + 5 + 15 + 4 + 7 + 7 + 2
 
 
 def test_a_cell_that_exists_is_accepted_or_its_refusal_is_declared() -> None:
@@ -1110,7 +1132,8 @@ CALLS_AT_10: dict[str, Callable[[str], Any]] = {
 #: whose ring visits the pole twice, the binary codecs do not serialize row
 #: 1000, and ``deflect`` steps on the resolution-1 lattice alone. A count
 #: from cells stops short of row 1000, whose cells have no centre on the
-#: lattice, as it does in the resolution-1 sweep.
+#: lattice, as it does in the resolution-1 sweep, and so does the integer
+#: neighbourhood, which describes the ordinary grid only.
 DECLARED_REFUSALS_AT_10: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
     ("cell_to_children", "GeometryError"): (
         "could not be enumerated",
@@ -1139,6 +1162,9 @@ DECLARED_REFUSALS_AT_10: dict[tuple[str, str], tuple[str, frozenset[str]]] = {
     ),
     ("deflect", "ResolutionError"): ("is not a resolution-1 cell", frozenset(AT_10)),
     ("encode_geometry", "GeometryError"): ("does not serialize", ROW_1000_AT_10),
+    ("get_neighbor", "DomainError"): ("the polar row", ROW_1000_AT_10),
+    ("grid_disk", "DomainError"): ("the polar row", ROW_1000_AT_10),
+    ("grid_ring", "DomainError"): ("the polar row", ROW_1000_AT_10),
     ("encode_node", "InvalidIndexError"): ("does not serialize", ROW_1000_AT_10),
     ("encode_tree", "InvalidIndexError"): ("does not serialize", ROW_1000_AT_10),
     ("recompose_to_prefix_form", "InvalidIndexError"): (

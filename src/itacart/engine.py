@@ -430,9 +430,14 @@ class ITACaRT:
                 True,
                 "full",
                 "Parent, child, neighbour, ring, disk and distance resolve from "
-                "the index alone. grid_distance refuses three named cases: a "
-                "trapezoid endpoint, an antemeridian crossing, and a "
-                "non-atomic index.",
+                "the index alone. get_neighbor, grid_disk and grid_ring answer "
+                "in integer arithmetic on the ordinary grid and refuse three "
+                "named cases: a cell in a resolution-1 cell that absorbs the "
+                "domain border or in the polar row, a step into such a cell or "
+                "past the last column of a row, and a non-atomic index; "
+                "are_neighbor_cells and cell_to_edges answer there too. "
+                "grid_distance refuses three named cases: a trapezoid endpoint, "
+                "an antemeridian crossing, and a non-atomic index.",
             ),
             _record(
                 "18",

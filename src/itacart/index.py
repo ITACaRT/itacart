@@ -39,6 +39,7 @@ happened in the prototype.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Final, Iterable, Iterator, Sequence
 
@@ -801,6 +802,108 @@ def split_components(cell: str) -> list[str]:
     if len(paths) != 1:
         raise NonAtomicIndexError(f"{cell!r} addresses {len(paths)} cells, not one")
     return list(paths[0])
+
+
+# --------------------------------------------------------------------------
+# One cell, read without the tree
+# --------------------------------------------------------------------------
+
+
+def _has_siblings(index: str) -> bool:
+    """Whether an index string writes the sibling separator.
+
+    The comma is what separates the cells of a compositional index, so it
+    is the whole difference between an index of one cell and an index of
+    several: a well-formed string without it is a single path from a
+    quadrant down, and one with it names at least two cells. Nothing else
+    is read, on purpose. The functions that take one cell ask this first
+    and refuse the index of several before spending anything on its
+    spelling.
+    """
+    return SIBLING_SEPARATOR in index
+
+
+def _require_one_cell(index: object) -> str:
+    """The index, refused unless it is a string naming at most one cell.
+
+    The type is judged first, with the parser's exception, and then the
+    comma, with :class:`~itacart.exceptions.NonAtomicIndexError`, before
+    any other part of the spelling is read. A malformed string with a
+    comma in it is therefore refused for holding several cells rather
+    than for its syntax.
+    """
+    if not isinstance(index, str):
+        raise InvalidIndexError(f"index must be a string, got {type(index).__name__}")
+    if _has_siblings(index):
+        raise NonAtomicIndexError(
+            f"{index!r} separates cells with {SIBLING_SEPARATOR!r}; this "
+            "operation takes the index of a single cell"
+        )
+    return index
+
+
+def _alphabet_pattern(resolution: int) -> str:
+    """The codes of one level's alphabet, as a regular-expression group."""
+    return "(?:" + "|".join(sorted(_ALPHABET_SET[resolution])) + ")"
+
+
+_ATOMIC_SPELLING: Final = re.compile(
+    "({quadrants}){open}([0-9]+){base}([0-9]+)"
+    "((?:{open}{even}{open}{odd})*(?:{open}{even})?)({close}+)".format(
+        quadrants="|".join(QUADRANTS),
+        open=re.escape(DESCENT_OPEN),
+        close=re.escape(DESCENT_CLOSE),
+        base=re.escape(RES1_SEPARATOR),
+        even=_alphabet_pattern(BASE_CELL_RESOLUTION + 1),
+        odd=_alphabet_pattern(BASE_CELL_RESOLUTION + 2),
+    )
+)
+"""One cell below the quadrant, as one pattern: a shape, not yet a cell.
+
+The pattern takes the quadrant, the ``X/Y`` pair in ASCII digits, and
+the refinement codes in the order the levels alternate them, each from
+its own alphabet, followed by a run of closing parentheses. The two
+alphabets are read off :func:`~itacart.constants.refinement_alphabet`
+for resolutions 2 and 3 rather than written here, and the levels below
+repeat them. What a pattern cannot say -- that there is one closing
+parenthesis per opening one, that the pair is in range and that the
+index stops at resolution 13 -- :func:`_atomic_components` checks after
+the match.
+"""
+
+
+def _atomic_components(index: str) -> list[str]:
+    """:func:`split_components` of a string that writes no sibling separator.
+
+    The same list, read by one pattern match instead of a parse tree: the
+    cost no longer grows with the tree the parser builds, which is what a
+    neighbourhood asked at resolution 13 spends most of its time on
+    otherwise. Only spellings the parser accepts are read here, and the
+    suite holds the two readers to the same answers on generated
+    spellings, well formed and not. Anything the pattern or the checks
+    after it do not take is handed to :func:`split_components`, so a
+    malformed index is refused by the parser, with the parser's exception
+    and message.
+
+    Args:
+        index: An index with no sibling separator in it.
+
+    Returns:
+        Components ordered coarse to fine, exactly as
+        :func:`split_components` gives them.
+    """
+    match = _ATOMIC_SPELLING.fullmatch(index.strip())
+    if match is not None:
+        quadrant, column, row, body, closes = match.groups()
+        codes = body.split(DESCENT_OPEN)[1:]
+        if (
+            len(closes) == len(codes) + 1
+            and len(codes) < MAX_RESOLUTION
+            and int(column) <= _RES1_MAX_X
+            and int(row) <= _RES1_MAX_Y
+        ):
+            return [quadrant, f"{column}{RES1_SEPARATOR}{row}", *codes]
+    return split_components(index)
 
 
 def quadrant_of(index: str) -> str | list[str]:

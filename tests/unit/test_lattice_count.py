@@ -1054,6 +1054,29 @@ def test_a_cell_where_the_border_is_absorbed_is_refused(
         itacart.count_cells_in_rings([[vertex, vertex, vertex]], RES)
 
 
+def test_a_child_spelled_under_the_next_column_is_refused_as_a_border_cell() -> None:
+    """The cell exists, and the refusal says where it lies, not that it is absent.
+
+    ``NE(2003/0000)`` absorbs the domain border and its fifth child is spelled
+    under the next column. The count stops short of it as it does of every
+    descendant of a border cell, with the same exception; the bare prefix of
+    the next column names nothing, and is refused for that.
+    """
+    child = "NE(2004/0000(3))"
+    assert itacart.is_valid_cell(child)
+    for call in (
+        lambda: L.index_point(child),
+        lambda: itacart.count_cells_in_rings([[child, child, child]], RES),
+    ):
+        with pytest.raises(
+            DomainError, match="spelled under the next column"
+        ) as caught:
+            call()
+        assert not isinstance(caught.value, NonExistentCellError)
+    with pytest.raises(NonExistentCellError, match="names no cell"):
+        L.index_point("NE(2004/0000)")
+
+
 def test_a_polygon_whose_box_reaches_the_border_is_refused() -> None:
     """Three centres of the column before the last, refused for their box.
 

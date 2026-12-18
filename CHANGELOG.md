@@ -3,6 +3,122 @@
 Format based on [Keep a Changelog](https://keepachangelog.com/1.1.0/);
 versioning follows [SemVer](https://semver.org/).
 
+## [1.3.0] - 2026-12-18
+
+The neighbourhood in integer arithmetic. `get_neighbor`, `grid_disk` and
+`grid_ring` read the index into whole numbers, take their steps on the lattice
+and write the cells back, with no cell outline, geodesic or floating-point
+comparison on the way: the answer is the same on every machine, and it comes
+two to three orders of magnitude sooner. They take one cell, and they answer
+on the ordinary grid, short of the cells that absorb the domain border and of
+the polar row, as the counts from cells do. A new `get_parent_atom_cell` gives
+the parent of one cell without parsing a composition. The meridian triangles
+of resolutions 11 to 13 get all their neighbours back, in the disks and in
+the edge relations. Every other public function answers as in 1.2.2, and the
+indices, the integer index, the TreeBlob, the DataTreeBlob, the GeometryBlob
+and the hashes do not change.
+
+### Added
+
+- **`get_parent_atom_cell(index, target_res=None)`**, the parent of one cell
+  read off its spelling: the same prefix `get_parent` returns for every atomic
+  index, `target_res` included, and the same refusals, at thirteen times its
+  speed at resolution 13 (281 000 against 21 000 calls a second on the
+  population below). An index with a comma is refused with
+  `NonAtomicIndexError`.
+
+### Changed
+
+What changes for a caller of 1.2.2, measured.
+
+- **One cell.** `get_neighbor`, `grid_disk` and `grid_ring` refuse an index
+  holding several cells with `NonAtomicIndexError`, and they look for the
+  comma before anything else is read, so a malformed index with a comma is
+  refused for the comma. `get_neighbor` returns `str | None` and the other two
+  `list[str]`; for several cells, call them once per cell of `decompose()`.
+  `dedupe` and `flatten` stay in the signatures and have no effect.
+- **The ordinary grid.** The three refuse with `DomainError` a cell lying in a
+  resolution-1 cell that absorbs the domain border -- the last lattice column
+  of every row, in every quadrant, the extension zones included -- or in the
+  polar row, and every descendant of either, the children spelled under the
+  next column included, whatever `k_distance` is, zero included; and they
+  refuse a step into such a cell or past the last column of a row, which at
+  the latitude limits of the extension zones is a step into the other
+  quadrant. At resolution 1 that is 4 002 of the 5 100 221 cells as origins --
+  4 000 of the last column and the two polar caps -- and 8 837 more whose
+  unit disk reaches them under `chebyshev` (5 709 under `manhattan`). 1.2.2
+  answered all of them, by measuring the cell outlines. `are_neighbor_cells`,
+  `cell_to_edges` and `cells_to_directed_edge` read the integer frame on the
+  ordinary grid and fall back to that route along the border, so they still
+  answer there; `deflect` keeps it throughout.
+- **Two directions of a meridian triangle.** On the side of its base a
+  triangle names the two corners of the base: `SE` and `SW` in the north, `NE`
+  and `NW` in the south. 1.2.2 returned, for `SE` in the north and `NW` in the
+  south, the triangle below, which touches the base only at its middle: a tie
+  between two floating-point distances, broken one way in each hemisphere. The
+  triangle below is in the `chebyshev` disk, as before.
+- **Everything else answers as in 1.2.2.** On 1 430 cells -- twenty per
+  quadrant and resolution, thirty more per resolution at the prime meridian
+  and the equator, resolutions 1 to 13 -- eight directions and the two unit
+  disks of each, 14 300 answers in all, 14 193 are identical. The other 107
+  are the 63 triangle directions above, 40 refusals of four cells of the last
+  column, and the 4 answers about a triangle at resolution 12 that the next
+  section corrects, each equal to the exact contact between the cells. The
+  edges `cell_to_edges` gives, and `are_neighbor_cells` asked from both sides,
+  are identical for 1 429 of the 1 430 cells; the other is that triangle.
+
+### Fixed
+
+- **Greenwich.** At resolutions 11 to 13 a meridian triangle could lose
+  neighbours in 1.2.2: the triangle below it, met at the middle of its base,
+  and, under `manhattan`, the two cells under the halves of its base, read as
+  touching it at a point. The base lies one or two units in the last place of
+  the latitude above the cells under it, and the middle of the base is no
+  vertex of the triangle's ring, which a vertex-to-vertex snap cannot repair.
+  The disks of the two cells then disagreed about each other. Enumerated over
+  every cell within three columns of the prime meridian in windows of 24 rows
+  at five latitudes, both hemispheres, resolutions 9 to 13 -- 8 190 cells, 1 170
+  of them triangles -- 1.2.2 got 90 of the 702 triangles of resolutions 11 to
+  13 wrong under `chebyshev` and 82 under `manhattan`, always by missing cells,
+  never by adding one, and 242 pairs of disks disagreed; resolutions 9 and 10,
+  and every cell that is not a triangle, were right. `cell_to_edges` lost the
+  same 82 triangles' base halves. In 1.3.0 every disk and every edge set is
+  the exact contact between the cells, and every pair is symmetric.
+- The docstrings of the three functions say what they do. Those of `grid_disk`
+  and `grid_ring` promised a `DomainError` at the cells along the border that
+  1.2.2 never raised, and that of `get_neighbor` a `ResolutionError` below
+  resolution 1, where it answered.
+- `count_cells_in_rings` and `count_cells_in_blob` refused a child of a
+  last-column cell spelled under the next column, such as `NE(2004/0000(3))`,
+  as a spelling that names no cell. The cell exists; it is refused as lying in
+  the cell that absorbs the border, with the `DomainError` the other cells
+  along the border get.
+
+### Performance
+
+Calls a second, 1.2.2 against 1.3.0, on 300 distinct cells per line from
+`geo_to_cell` at longitudes U(-60, 60) and latitudes U(-50, 50), seed
+20261217, with every cache of the package emptied before each line; the two
+versions side by side on one machine, Linux, Python 3.13, two cores.
+
+| | Res 3 | Res 9 | Res 13 |
+|---|---:|---:|---:|
+| `get_neighbor(c, "N")` | 658 → 149 789 | 168 → 86 208 | 100 → 80 453 |
+| `grid_disk(c, 1)` | 202 → 33 013 | 68 → 25 224 | 44 → 22 480 |
+| `grid_disk(c, 1, "manhattan")` | 205 → 58 108 | 70 → 39 660 | 44 → 35 421 |
+| `grid_ring(c, 1)` | 215 → 39 854 | 70 → 26 700 | 40 → 22 988 |
+| `grid_ring(c, 1, "manhattan")` | 211 → 63 939 | 70 → 43 651 | 42 → 40 557 |
+
+A unit disk at resolution 13 makes 432 function calls under `chebyshev` and
+231 under `manhattan`, against 210 496 in 1.2.2, and no cache is kept: a cell
+asked twice costs what it cost the first time.
+
+### Known limitations
+
+- **The ordinary grid** is where the three functions answer, as above. Along
+  the border, `are_neighbor_cells` and `cell_to_edges` answer from the cell
+  outlines, as in 1.2.2.
+
 ## [1.2.2] - 2026-12-15
 
 An exact count for a polygon whose vertices are cells. Two new functions count
